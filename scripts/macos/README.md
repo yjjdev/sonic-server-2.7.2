@@ -1,12 +1,12 @@
 # 在 macOS 上启动 Sonic
 
-在运行 Sonic Agent 的 Mac 上，用部署账户登录桌面。首次安装前，在原来运行 Agent 的终端按 `Ctrl+C` 退出该 Java 进程。然后从 `sonic-server-2.7.2` 仓库根目录运行安装命令。
+在运行 Sonic Agent 的 Mac 上，首次安装前，在原来运行 Agent 的终端按 `Ctrl+C` 退出该 Java 进程。然后使用部署账户，从 `sonic-server-2.7.2` 仓库根目录运行安装命令。
 
 ```bash
 bash scripts/macos/sonic.sh install
 ```
 
-安装后的后台任务会启动 Docker Desktop，等 Sonic 登录接口返回成功后启动 Agent。Mac 重启并登录同一账户时，任务会自动运行。Docker Desktop 和这个用户级任务都在登录会话中启动。
+Mac 重启后，Docker Desktop 使用已开启的自启设置，Sonic 后台任务随部署账户的会话运行。后台任务等 Docker 引擎就绪后启动容器，再等 Sonic 登录接口返回成功后启动 Agent。
 
 脚本默认使用 `~/Sonic/agent/sonic-agent-v2.7.2-macosx_arm64` 和 `/Library/Java/JavaVirtualMachines/jdk-17.jdk/Contents/Home/bin/java`。路径有差异时，安装前设置 `SONIC_AGENT_DIR` 和 `SONIC_JAVA_BIN`。Android SDK 默认使用 `~/Library/Android/sdk`，自定义 SDK 时可在安装前设置 `ANDROID_HOME`。
 

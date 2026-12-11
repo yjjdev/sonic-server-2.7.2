@@ -29,10 +29,6 @@ wait_for_docker() {
         return
     fi
 
-    if [[ -d /Applications/Docker.app || -d "$HOME/Applications/Docker.app" ]]; then
-        open -g -a Docker || true
-    fi
-
     printf '%s\n' '等待 Docker 启动…'
     local deadline=$((SECONDS + 180))
     until docker info >/dev/null 2>&1; do
@@ -74,7 +70,6 @@ xml_escape() {
 
 install_job() (
     check_agent
-    launchctl print "$domain" >/dev/null 2>&1 || fail '请先登录 Mac 桌面，再安装后台启动任务。'
     mkdir -p "$agents_dir" "$log_dir"
     local temp_plist
     temp_plist=$(mktemp "$agents_dir/.sonic-XXXXXX")
