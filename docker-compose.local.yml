@@ -1,0 +1,10 @@
+services:
+  sonic-client-web:
+    pull_policy: never
+    volumes:
+      - type: bind
+        source: ./sonic-client-web/dist
+        target: /usr/share/nginx/html
+        read_only: true
+        bind:
+          create_host_path: false
