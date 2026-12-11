@@ -49,6 +49,29 @@ compose() {
     fi
 }
 
+build_web() (
+    cd -- "$repo_dir/sonic-client-web"
+    if command -v npm >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then
+        npm ci
+        npm run build
+        return
+    fi
+
+    printf '%s\n' '本机缺少 Node.js 或 npm，使用 Docker 构建前端…'
+    mkdir -p dist
+    docker run --rm --user "$(id -u):$(id -g)" --env HOME=/tmp \
+        --mount "type=bind,source=$PWD,target=/source,readonly" \
+        --mount "type=bind,source=$PWD/dist,target=/output" \
+        node:16.20.2-bullseye-slim bash -euo pipefail -c '
+            build_dir=$(mktemp -d)
+            tar -C /source --exclude=./node_modules --exclude=./dist -cf - . |
+                tar -C "$build_dir" -xf -
+            cd -- "$build_dir"
+            npm ci
+            npm run build -- --outDir /output --emptyOutDir
+        '
+)
+
 wait_for_sonic() {
     local address port response deadline=$((SECONDS + 300))
     printf '%s\n' '等待 Sonic 登录接口就绪…'
@@ -197,8 +220,8 @@ case "${1:-}" in
         fi
         case "${2:-}" in
             --local-web)
-                (cd sonic-client-web && npm ci && npm run build)
                 wait_for_docker
+                build_web
                 compose -f docker-compose.yml -f docker-compose.local.yml up -d
                 ;;
             '')

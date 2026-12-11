@@ -24,7 +24,7 @@ git pull --ff-only && bash scripts/macos/sonic.sh deploy
 git pull --ff-only && bash scripts/macos/sonic.sh deploy-all
 ```
 
-需要发布修改过的 Web 源码时，在有 Node.js 的终端为部署命令加上 `--local-web`。脚本会构建 `dist/` 并挂载到 Web 容器。重启后后台任务会启动已部署的容器，并沿用该挂载。
+需要发布修改过的 Web 源码时，为部署命令加上 `--local-web`。脚本会构建 `dist/` 并挂载到 Web 容器。服务器提供 Node.js 和 npm 时会使用本机工具，否则使用 Docker 中的 Node.js 16 构建。首次使用 Docker 构建会拉取 Node 镜像。重启后后台任务会启动已部署的容器，并沿用该挂载。
 
 ```bash
 git pull --ff-only && bash scripts/macos/sonic.sh deploy-all --local-web
