@@ -12,14 +12,22 @@ Mac 重启后，Docker Desktop 使用已开启的自启设置，Sonic 后台任�
 
 ## 手动发布代码
 
+使用服务器仓库的现有 Compose 配置部署，并启动当前 Agent JAR。
+
 ```bash
 git pull --ff-only && bash scripts/macos/sonic.sh deploy
 ```
 
-这会按项目根目录的 Compose 和 `.env` 启动容器。需要发布仓库内修改过的 Web 源码时，在有 Node.js 的终端执行下列命令。脚本会构建 `dist/`，再把它挂载到 Web 容器。重启后后台任务会启动已部署的容器，并沿用该挂载。
+如果 Agent 运行目录里的 Git 当前分支也设置了上游，使用 `deploy-all` 一起更新两个仓库。脚本先获取 Agent 更新，再部署前后端。Sonic 接口就绪后，脚本将 Agent 分支快进到上游版本，并在 Agent 有更新时重启它。Agent 直接运行目录里已有的 `sonic-agent-macosx-arm64.jar`，适用于 Git 管理发布包的方式。
 
 ```bash
-git pull --ff-only && bash scripts/macos/sonic.sh deploy --local-web
+git pull --ff-only && bash scripts/macos/sonic.sh deploy-all
+```
+
+需要发布修改过的 Web 源码时，在有 Node.js 的终端为部署命令加上 `--local-web`。脚本会构建 `dist/` 并挂载到 Web 容器。重启后后台任务会启动已部署的容器，并沿用该挂载。
+
+```bash
+git pull --ff-only && bash scripts/macos/sonic.sh deploy-all --local-web
 ```
 
 Java 服务仍由 Compose 中指定的镜像启动。发布 Java 源码改动时，先构建相应服务的镜像并更新 Compose 的镜像标签。

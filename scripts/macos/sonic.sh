@@ -23,6 +23,10 @@ check_agent() {
     [[ -f "$agent_dir/$agent_jar" ]] || fail "找不到 Sonic Agent（$agent_dir/$agent_jar）"
 }
 
+agent_process_running() {
+    pgrep -f '[s]onic-agent-macosx-arm64[.]jar' >/dev/null
+}
+
 wait_for_docker() {
     command -v docker >/dev/null || fail '找不到 Docker CLI。'
     if docker info >/dev/null 2>&1; then
@@ -109,7 +113,7 @@ EOF
             return
         fi
         launchctl bootout "$job"
-    elif pgrep -f '[s]onic-agent-macosx-arm64[.]jar' >/dev/null; then
+    elif agent_process_running; then
         fail '检测到已有 Sonic Agent。请先在旧终端按 Ctrl+C，再安装后台任务。'
     fi
 
@@ -135,6 +139,46 @@ run_job() {
     exec "$java_bin" -Dfile.encoding=utf-8 -jar "$agent_jar"
 }
 
+fetch_agent_update() {
+    local current target
+    [[ -e "$agent_dir/.git" ]] || fail 'Agent 运行目录需要是独立的 Git 仓库。只启动现有 JAR 时请使用 deploy。'
+    git -C "$agent_dir" rev-parse --symbolic-full-name '@{upstream}' >/dev/null 2>&1 ||
+        fail 'Agent 当前分支没有设置上游。只启动现有 JAR 时请使用 deploy。'
+    git -C "$agent_dir" fetch >&2 || fail 'Agent 仓库拉取失败。'
+    current=$(git -C "$agent_dir" rev-parse HEAD) || return
+    target=$(git -C "$agent_dir" rev-parse '@{upstream}') || return
+    if git -C "$agent_dir" merge-base --is-ancestor "$target" "$current"; then
+        return
+    fi
+    git -C "$agent_dir" merge-base --is-ancestor "$current" "$target" ||
+        fail 'Agent 当前分支和上游已分叉，请先在 Agent 仓库处理。'
+    if git -C "$agent_dir" cat-file -e "$current:$agent_jar" 2>/dev/null &&
+        ! git -C "$agent_dir" cat-file -e "$target:$agent_jar" 2>/dev/null; then
+        fail "Agent 上游版本缺少运行用的 JAR（$agent_jar）。"
+    fi
+    printf '%s\n' "$target"
+}
+
+apply_agent_update() {
+    local target=$1 restart_job=false
+    if launchctl print "$job" >/dev/null 2>&1; then
+        launchctl bootout "$job"
+        restart_job=true
+    elif agent_process_running; then
+        fail '请先在旧终端按 Ctrl+C 停止手动启动的 Agent，再更新。'
+    fi
+
+    if ! git -C "$agent_dir" merge --ff-only "$target"; then
+        if [[ "$restart_job" == true ]]; then
+            launchctl bootstrap "$domain" "$plist"
+        fi
+        fail 'Agent 更新失败，请检查 Git 输出中的工作区改动。'
+    fi
+    if [[ "$restart_job" == true ]]; then
+        launchctl bootstrap "$domain" "$plist"
+    fi
+}
+
 cd -- "$repo_dir"
 [[ $(uname -s) == Darwin ]] || fail '请在部署 Sonic Agent 的 Mac 上运行此脚本。'
 
@@ -142,8 +186,15 @@ case "${1:-}" in
     install)
         install_job
         ;;
-    deploy)
+    deploy|deploy-all)
         check_agent
+        agent_update=''
+        if [[ "$1" == deploy-all ]]; then
+            if ! launchctl print "$job" >/dev/null 2>&1 && agent_process_running; then
+                fail '请先在旧终端按 Ctrl+C 停止手动启动的 Agent，再进行联合部署。'
+            fi
+            agent_update=$(fetch_agent_update) || exit $?
+        fi
         case "${2:-}" in
             --local-web)
                 (cd sonic-client-web && npm ci && npm run build)
@@ -154,12 +205,15 @@ case "${1:-}" in
                 wait_for_docker
                 compose up -d
                 ;;
-            *) fail '请运行 bash scripts/macos/sonic.sh deploy 或加上 --local-web。' ;;
+            *) fail 'deploy 和 deploy-all 支持 --local-web 参数。' ;;
         esac
+        wait_for_sonic
+        if [[ -n "$agent_update" ]]; then
+            apply_agent_update "$agent_update"
+        fi
         if ! launchctl print "$job" >/dev/null 2>&1; then
             install_job
         fi
-        wait_for_sonic
         ;;
     status)
         compose ps
@@ -168,5 +222,5 @@ case "${1:-}" in
     run)
         run_job
         ;;
-    *) fail '请为 bash scripts/macos/sonic.sh 指定 install、deploy 或 status。' ;;
+    *) fail '请为 bash scripts/macos/sonic.sh 指定 install、deploy、deploy-all 或 status。' ;;
 esac
