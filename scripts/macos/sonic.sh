@@ -72,25 +72,6 @@ build_web() (
         '
 )
 
-wait_for_sonic() {
-    local address port response deadline=$((SECONDS + 300))
-    printf '%s\n' '等待 Sonic 登录接口就绪…'
-    while ((SECONDS < deadline)); do
-        if address=$(compose port sonic-client-web 80 2>/dev/null); then
-            port=${address##*:}
-            if [[ "$port" =~ ^[0-9]+$ ]] &&
-                response=$(curl -fsS --noproxy '*' --connect-timeout 2 --max-time 5 \
-                    "http://127.0.0.1:$port/server/api/controller/users/loginConfig" 2>/dev/null) &&
-                grep -Eq '"code"[[:space:]]*:[[:space:]]*2000[[:space:]]*[,}]' <<< "$response"; then
-                printf 'Sonic 已就绪，可访问 http://127.0.0.1:%s\n' "$port"
-                return
-            fi
-        fi
-        sleep 5
-    done
-    fail 'Sonic 登录接口在 300 秒内未就绪。请检查 Controller 和数据库。'
-}
-
 xml_escape() {
     printf '%s' "$1" | sed -e 's/\&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
 }
@@ -154,11 +135,11 @@ run_job() {
     else
         compose up -d
     fi
-    wait_for_sonic
 
     export ANDROID_HOME=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}
     export PATH="$ANDROID_HOME/platform-tools:$(dirname -- "$java_bin"):$PATH"
     cd -- "$agent_dir"
+    printf '%s\n' '启动 Sonic Agent…'
     exec "$java_bin" -Dfile.encoding=utf-8 -jar "$agent_jar"
 }
 
@@ -230,13 +211,13 @@ case "${1:-}" in
                 ;;
             *) fail 'deploy 和 deploy-all 支持 --local-web 参数。' ;;
         esac
-        wait_for_sonic
         if [[ -n "$agent_update" ]]; then
             apply_agent_update "$agent_update"
         fi
         if ! launchctl print "$job" >/dev/null 2>&1; then
             install_job
         fi
+        printf '%s\n' 'Compose 启动命令已完成，Agent 后台任务已加载。'
         ;;
     status)
         compose ps

@@ -1,5 +1,29 @@
 version: '3'
 services:
+  sonic-mysql:
+    image: mysql:8.0
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
+    environment:
+      MYSQL_DATABASE: "${MYSQL_DATABASE:-sonic}"
+      MYSQL_USER: sonic
+      MYSQL_PASSWORD: "${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}"
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+      MYSQL_ROOT_HOST: localhost
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          MYSQL_PWD="$$MYSQL_PASSWORD" mysql --protocol=tcp --host=127.0.0.1
+          --user="$$MYSQL_USER" --database="$$MYSQL_DATABASE" --execute='SELECT 1' >/dev/null
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 60s
+    volumes:
+      - mysql-data:/var/lib/mysql
+    networks:
+      - sonic-network
+    restart: unless-stopped
   sonic-server-eureka:
     image: "sonicorg/sonic-server-eureka:v2.7.2"
     hostname: sonic-server-eureka
@@ -20,7 +44,7 @@ services:
     environment:
       - SONIC_EUREKA_USERNAME
       - SONIC_EUREKA_PASSWORD
-      - SONIC_EUREKA_PORT
+      - SONIC_EUREKA_PORT=${SONIC_EUREKA_PORT:-9090}
       - SONIC_EUREKA_HOST=sonic-server-eureka
       - SECRET_KEY
       - EXPIRE_DAY
@@ -38,11 +62,11 @@ services:
       - SONIC_EUREKA_PASSWORD
       - SONIC_EUREKA_PORT
       - SONIC_EUREKA_HOST=sonic-server-eureka
-      - MYSQL_HOST
-      - MYSQL_PORT
-      - MYSQL_DATABASE
-      - MYSQL_USERNAME
-      - MYSQL_PASSWORD
+      - MYSQL_HOST=sonic-mysql
+      - MYSQL_PORT=3306
+      - MYSQL_DATABASE=${MYSQL_DATABASE:-sonic}
+      - MYSQL_USERNAME=sonic
+      - MYSQL_PASSWORD=${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}
       - SONIC_SERVER_HOST
       - SONIC_SERVER_PORT
       - SECRET_KEY
@@ -62,7 +86,10 @@ services:
     volumes:
       - ./logs/:/logs/
     depends_on:
-      - sonic-server-eureka
+      sonic-server-eureka:
+        condition: service_started
+      sonic-mysql:
+        condition: service_healthy
     restart: on-failure
   sonic-server-folder:
     image: "sonicorg/sonic-server-folder:v2.7.2"
@@ -99,3 +126,6 @@ services:
 networks:
   sonic-network:
     driver: bridge
+
+volumes:
+  mysql-data:
