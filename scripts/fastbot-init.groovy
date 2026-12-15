@@ -41,6 +41,9 @@ if (!adbFile.isFile() || !adbFile.canExecute()) {
 }
 List<String> adbDevice = [adb, '-s', serial]
 
+def executablePath = { File tool ->
+    tool.isFile() && tool.canExecute() ? tool.absolutePath : null
+}
 if (!aapt2) {
     def sdkRoots = [
         System.getenv('ANDROID_HOME'),
@@ -53,13 +56,22 @@ if (!aapt2) {
         versions.sort { version ->
             version.name.tokenize('.').collect { it.padLeft(6, '0') }.join('.')
         }
-        versions.reverse().findResult { version ->
-            File tool = new File(version, 'aapt2')
-            tool.isFile() && tool.canExecute() ? tool.absolutePath : null
-        }
+        versions.reverse().findResult { version -> executablePath(new File(version, 'aapt2')) }
     }
     if (!aapt2) {
-        aapt2 = 'aapt2' // 交由 Agent 的 PATH 查找。
+        def pathDirs = (System.getenv('PATH') ?: '').tokenize(File.pathSeparator)
+        def toolDirs = [adbFile.absoluteFile.parent, '/opt/homebrew/bin', '/usr/local/bin'] + pathDirs
+        aapt2 = toolDirs.unique().findResult { dir -> executablePath(new File(dir, 'aapt2')) }
+    }
+    if (!aapt2) {
+        throw new IllegalStateException(
+            "Agent 找不到可执行的 aapt2。已检查 SDK：${sdkRoots.join('、')}，以及 ADB 所在目录、Homebrew 和 PATH。" +
+            "请安装 Android SDK Build-Tools，或将脚本开头的 aapt2 填为服务器上该工具的绝对路径。")
+    }
+} else {
+    File tool = new File(aapt2)
+    if (!tool.isAbsolute() || !executablePath(tool)) {
+        throw new IllegalStateException("请将 aapt2 填为 Agent 可以执行的文件的绝对路径。当前值：${aapt2}")
     }
 }
 
