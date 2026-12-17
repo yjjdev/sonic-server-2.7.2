@@ -1,0 +1,26 @@
+[
+  {
+    "prob": 1,
+    "activity": "com.hb.hichat.app.MainActivity",
+    "times": 5000,
+    "actions": [
+      {
+        "xpath": "//*[@resource-id='com.hbos.tclub:id/ivClose' and @class='android.widget.ImageView']",
+        "action": "CLICK",
+        "throttle": 800
+      }
+    ]
+  },
+  {
+    "prob": 1,
+    "activity": "com.panda.mine.ui.editprofile.activity.MineNewMyProfileActivity",
+    "times": 5000,
+    "actions": [
+      {
+        "xpath": "//*[@resource-id='com.hbos.tclub:id/negativeButton']",
+        "action": "CLICK",
+        "throttle": 800
+      }
+    ]
+  }
+]
