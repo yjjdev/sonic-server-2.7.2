@@ -232,10 +232,47 @@ echo '${marker} READY'
     Map findings = [:]
     Long lastEventId = null
     String lastActivity = null
+    // 每轮独立目录。只标记故障前后两个片段，等编码器关闭后再上传。
+    def mediaShell = { String cmd ->
+        List lines = []
+        device.executeShellCommand("cd '${runDir}' || exit 1; " + cmd,
+            new FastbotLineReceiver({ lines << it }), 10L, TimeUnit.SECONDS)
+        lines
+    }
+    def captureIssue = { Map issue, String name ->
+        issue.media = []
+        try {
+            def lines = mediaShell('''
+                if [ -f frames ]; then
+                    i=$(cat frames)
+                    for k in 3 2 1 0; do
+                        src="frame-$((i-k)).png"
+                        [ -s "$src" ] && cp "$src" "NAME-before-$k.png" && echo "NAME-before-$k.png"
+                    done
+                fi
+                n=$(cat segment 2>/dev/null || echo 0)
+                for i in $((n-1)) "$n"; do
+                    if [ "$i" -gt 0 ]; then
+                        touch "keep-$i" && echo "clip-$i.mp4"
+                    fi
+                done
+                screencap -p NAME.png && echo NAME.png
+            '''.replace('NAME', name))
+            issue.media = lines.findAll { it == name + '.png' || it.startsWith(name + '-before-') || it ==~ /clip-\d+\.mp4/ }
+        } catch (Exception e) {
+            issue.captureError = e.class.simpleName
+        }
+    }
+    boolean replayingEvents = false
     def recordIssue = { String kind, String process, String pid, String detail ->
         String key = "${kind}/${process}/${pid}".toString()
         if (!findings.containsKey(key)) {
-            findings[key] = [kind: kind, header: detail.take(700), frames: []]
+            findings[key] = [pid: pid, kind: kind, header: detail.take(700), frames: []]
+            if (!replayingEvents) {
+                findings[key].event = lastEventId
+                findings[key].activity = lastActivity
+                captureIssue(findings[key], "issue-${findings.size()}".toString())
+            }
         }
         return findings[key]
     }
@@ -307,6 +344,7 @@ status=\$?
         message = message.replaceFirst(/^\*\*\* (?:ERROR|WARNING|INFO|DEBUG) \*\*\*\s*/, '')
         message = message.replaceFirst(/^\/\/\s*/, '')
         if (message.startsWith(marker + ' EXIT ')) {
+            replayingEvents = true
             exitCode = message.substring((marker + ' EXIT ').length()).toInteger()
         } else if (message == marker + ' LOGCAT_OK') {
             logcatOk = true
@@ -453,6 +491,49 @@ snapshot() {
 }
     '''.replace('APP_PACKAGE', packageName)
     // 由设备端约束最长时长，tee 保存原始输出，退出码单独传回以免被管道覆盖。
+    String recorder = '''
+(
+    cd 'RUN_DIR' || exit 1
+    n=0
+    while [ ! -f stop-video ]; do
+        n=$((n+1))
+        old=$((n-2))
+        if [ "$old" -gt 0 ] && [ ! -f "keep-$old" ]; then rm -f "clip-$old.mp4"; fi
+        echo "$n" > segment.tmp && mv segment.tmp segment || exit 1
+        screenrecord --bit-rate 2000000 --time-limit 30 "clip-$n.mp4" </dev/null &
+        encoder=$!
+        echo "$encoder" > encoder.pid
+        wait "$encoder" || break
+        rm -f encoder.pid
+        [ -s "clip-$n.mp4" ] || break
+    done
+    rm -f encoder.pid
+    # 部分云手机禁用 screenrecord。保留最近四张画面供故障时复制。
+    if [ ! -f stop-video ]; then
+        [ -s "clip-$n.mp4" ] || rm -f segment
+        i=0
+        while [ ! -f stop-video ]; do
+            i=$((i+1))
+            screencap -p "frame-$i.png" || break
+            echo "$i" > frames.tmp && mv frames.tmp frames || break
+            if [ "$i" -gt 4 ]; then rm -f "frame-$((i-4)).png"; fi
+            sleep 2
+        done
+    fi
+) > 'RUN_DIR/video.log' 2>&1 &
+video_pid=$!
+stop_video() {
+    touch 'RUN_DIR/stop-video'
+    if kill -0 "$video_pid" 2>/dev/null && [ -s 'RUN_DIR/encoder.pid' ]; then
+        encoder=$(cat 'RUN_DIR/encoder.pid')
+        case "$encoder" in
+            ''|*[!0-9]*) ;;
+            *) [ "$(cat "/proc/$encoder/comm" 2>/dev/null)" = screenrecord ] && kill -2 "$encoder" 2>/dev/null || : ;;
+        esac
+    fi
+    wait "$video_pid" 2>/dev/null || :
+}
+    '''.replace('RUN_DIR', runDir)
     String command = """
 umask 077
 ${performanceSnapshots ? snapshotFunction : ''}
@@ -466,7 +547,15 @@ stop_logcat() {
     kill "\$events_pid" "\$crash_pid" 2>/dev/null || :
     wait "\$events_pid" "\$crash_pid" 2>/dev/null || :
 }
-trap stop_logcat EXIT
+${recorder}
+tail -n +1 -f '${runDir}/logcat-events.log' 2>/dev/null &
+watch_pid=\$!
+stop_media() {
+    kill "\$watch_pid" 2>/dev/null || :
+    wait "\$watch_pid" 2>/dev/null || :
+    stop_video
+}
+trap 'stop_logcat; stop_media' EXIT
 trap 'exit 1' HUP INT TERM
 (
     ${openEntry}
@@ -486,6 +575,7 @@ crash_continuous=0
 kill -0 "\$events_pid" 2>/dev/null && events_continuous=1
 kill -0 "\$crash_pid" 2>/dev/null && crash_continuous=1
 stop_logcat
+stop_media
 trap - EXIT HUP INT TERM
 if [ "\$events_continuous" -eq 1 ] || logcat -d -b events -v threadtime -T "\$start" am_crash:I am_anr:I '*:S' >> '${runDir}/logcat-events.log'; then
     sort -u '${runDir}/logcat-events.log' && echo '${marker} LOGCAT_OK'
@@ -613,16 +703,79 @@ ${performanceSnapshots ? "snapshot > '${runDir}/performance-after.txt' 2>&1 && e
     if (compatibilityWarnings) {
         log.sendStepLog(StepType.WARN, 'Fastbot Android 接口兼容性', compatibilityWarnings.join('\n'))
     }
-    findings.values().take(10).each { issue ->
+    Map fallback = [:]
+    if (fastbotInvoked && (runErrors || findings.values().any { !it.media } ||
+        summarizedCrashes > crashRecords || summarizedAnrs > anrRecords)) {
+        captureIssue(fallback, 'round-end')
+    }
+    Map links = [:]
+    def publish = { Map issue ->
+        List data = []
+        issue.media?.each { String name ->
+            boolean image = name.endsWith('.png')
+            if (!links.containsKey(name)) {
+                File tmp = null
+                try {
+                    tmp = File.createTempFile('fastbot-', image ? '.png' : '.mp4')
+                    device.pullFile("${runDir}/${name}", tmp.absolutePath)
+                    if (!tmp.length()) throw new IOException('文件为空')
+                    String url = image ?
+                        org.cloud.sonic.agent.tools.file.UploadTools.upload(tmp, 'imageFiles') :
+                        org.cloud.sonic.agent.tools.file.UploadTools.uploadPatchRecord(tmp)
+                    if (!url || url.endsWith('/null') || !(url ==~ /https?:\/\/[^\s"<>']+/)) throw new IOException('上传未返回链接')
+                    String src = escapeReportText(url)
+                    String label = image ? (name.contains('-before-') ? '近期画面' : '现场截图') : '录屏'
+                    String anchor = '<a target="_blank" rel="noopener noreferrer" href="' + src + '">' +
+                        label + ' ' + name + '</a>'
+                    links[name] = anchor + '<br>' + (image ?
+                        '<a target="_blank" rel="noopener noreferrer" href="' + src + '"><img loading="lazy" style="max-width:100%;max-height:240px" src="' + src + '"></a>' :
+                        '<video controls preload="none" style="max-width:100%;max-height:420px" src="' + src + '"></video>')
+                } catch (Exception e) {
+                    links[name] = "读取或上传失败 (${e.class.simpleName})，设备路径 ${runDir}/${name}"
+                } finally {
+                    tmp?.delete()
+                }
+            }
+            data << links[name]
+        }
+        if (!issue.media?.any { it.endsWith('.png') && !it.contains('-before-') }) data << "截图不可用 ${issue.captureError ?: ''}"
+        if (!issue.media?.any { it.endsWith('.mp4') }) data << "录屏不可用，before 序号从大到小为近期采样画面，检查 ${runDir}/video.log"
+        data.join('\n')
+    }
+    if (fallback && !runErrors) {
+        log.sendStepLog(StepType.WARN, 'Fastbot 轮次结束画面（仅供参考）', publish(fallback))
+    }
+    if (fastbotInvoked && exitCode != null) {
+        try {
+            mediaShell('''rm -f frame-*.png frames
+                n=$(cat segment 2>/dev/null || echo 0)
+                for i in $((n-1)) "$n"; do
+                    if [ "$i" -gt 0 ] && [ ! -f "keep-$i" ]; then rm -f "clip-$i.mp4"; fi
+                done''')
+        } catch (Exception ignored) {
+            log.sendStepLog(StepType.WARN, 'Fastbot 临时录屏清理失败', runDir)
+        }
+    }
+    findings.values().each { issue ->
         String context = "模式=${profile}, seed=${seed}, event=${issue.event ?: '未知'}, Activity=${issue.activity ?: '未知'}, 产物=${runDir}"
-        List detail = [issue.header, issue.detail ?: issue.reason, context] + issue.frames
-        log.sendStepLog(StepType.ERROR, "Fastbot ${issue.kind}", escapeReportText(detail.findAll { it }.join('\n')))
+        List detail = [issue.header, issue.detail, issue.reason, context] + issue.frames
+        if (issue.kind == 'Crash' && issue.pid ==~ /\d+/) {
+            try {
+                def crashLines = mediaShell("awk '\$3 == ${issue.pid} {print substr(\$0,1,500)}' logcat-crash.log | tail -80")
+                if (crashLines) detail.addAll(['Android Crash 日志'] + crashLines)
+            } catch (Exception e) {
+                detail << "Android Crash 日志读取失败 ${e.class.simpleName}"
+            }
+        }
+        String media = issue.media != null ? publish(issue) : '仅有事后日志，参见轮次结束画面'
+        log.sendStepLog(StepType.ERROR, "Fastbot ${issue.kind}",
+            escapeReportText(detail.findAll { it }.join('\n')) + '\n' + media)
     }
     if (issueSummary) {
         log.sendStepLog(StepType.ERROR, 'Fastbot 故障汇总', escapeReportText(issueSummary.take(700)))
     }
     if (runErrors) {
-        log.sendStepLog(StepType.ERROR, 'Fastbot 运行异常', escapeReportText((runErrors + tail).join('\n')))
+        log.sendStepLog(StepType.ERROR, 'Fastbot 运行异常', escapeReportText((runErrors + tail).join('\n')) + (fallback ? '\n轮次结束画面（仅供参考）\n' + publish(fallback) : ''))
     }
     List<String> failures = []
     if (findings || issueSummary) {
