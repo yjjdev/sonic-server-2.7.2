@@ -1,4 +1,15 @@
 version: '3'
+
+# 单机 Compose 使用 Docker DNS 发现服务。
+x-sonic-discovery: &sonic-discovery >-
+  SPRING_APPLICATION_JSON={
+    "eureka": {"client": {"enabled": false}},
+    "spring": {"cloud": {"discovery": {"client": {"simple": {"instances": {
+      "sonic-server-controller": [{"uri": "http://sonic-server-controller:8080"}],
+      "sonic-server-folder": [{"uri": "http://sonic-server-folder:8080"}]
+    }}}}}}
+  }
+
 services:
   sonic-mysql:
     image: mysql:8.0
@@ -43,16 +54,11 @@ services:
     image: "dockerproxy.com/sonicorg/sonic-server-gateway:SONIC_VERSION"
     hostname: sonic-server-gateway
     environment:
-      - SONIC_EUREKA_USERNAME
-      - SONIC_EUREKA_PASSWORD
-      - SONIC_EUREKA_PORT=${SONIC_EUREKA_PORT:-9090}
-      - SONIC_EUREKA_HOST=sonic-server-eureka
+      - *sonic-discovery
       - SECRET_KEY
       - EXPIRE_DAY
     volumes:
       - ./logs/:/logs/
-    depends_on:
-      - sonic-server-eureka
     networks:
       - sonic-network
     restart: always
@@ -62,10 +68,8 @@ services:
       - path: ./.env.feishu
         required: false
     environment:
-      - SONIC_EUREKA_USERNAME
-      - SONIC_EUREKA_PASSWORD
-      - SONIC_EUREKA_PORT
-      - SONIC_EUREKA_HOST=sonic-server-eureka
+      - *sonic-discovery
+      - SERVER_PORT=8080
       - MYSQL_HOST=sonic-mysql
       - MYSQL_PORT=3306
       - MYSQL_DATABASE=${MYSQL_DATABASE:-sonic}
@@ -90,18 +94,14 @@ services:
     volumes:
       - ./logs/:/logs/
     depends_on:
-      sonic-server-eureka:
-        condition: service_started
       sonic-mysql:
         condition: service_healthy
     restart: always
   sonic-server-folder:
     image: "dockerproxy.com/sonicorg/sonic-server-folder:SONIC_VERSION"
     environment:
-      - SONIC_EUREKA_USERNAME
-      - SONIC_EUREKA_PASSWORD
-      - SONIC_EUREKA_HOST=sonic-server-eureka
-      - SONIC_EUREKA_PORT
+      - EUREKA_CLIENT_ENABLED=false
+      - SERVER_PORT=8080
       - SONIC_SERVER_HOST
       - SONIC_SERVER_PORT
       - SECRET_KEY
@@ -114,8 +114,6 @@ services:
       - ./recordFiles/:/recordFiles/
       - ./packageFiles/:/packageFiles/
       - ./logs/:/logs/
-    depends_on:
-      - sonic-server-eureka
     restart: always
   sonic-client-web:
     image: "dockerproxy.com/sonicorg/sonic-client-web:SONIC_VERSION"
