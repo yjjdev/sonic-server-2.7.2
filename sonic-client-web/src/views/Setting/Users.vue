@@ -28,6 +28,7 @@ const open = (row) => {
   userRole.value = {
     roleId: row.roleId,
     userName: row.userName,
+    displayName: row.displayName,
     id: row.id,
   };
   state.value = row.roleName;
@@ -106,7 +107,10 @@ onMounted(() => {
       label-position="left"
     >
       <el-form-item :label="$t('usersTS.dialogVisible.userName')">
-        <el-input v-model="userRole.userName" disabled></el-input>
+        <el-input
+          :model-value="userRole.displayName || $displayUserName(userRole.userName)"
+          disabled
+        ></el-input>
       </el-form-item>
       <el-form-item :label="$t('form.role')">
         <el-autocomplete
@@ -144,6 +148,9 @@ onMounted(() => {
       align="center"
       prop="userName"
     >
+      <template #default="{ row }">
+        {{ row.displayName || $displayUserName(row.userName) }}
+      </template>
       <template #header>
         <el-input
           v-model="name"

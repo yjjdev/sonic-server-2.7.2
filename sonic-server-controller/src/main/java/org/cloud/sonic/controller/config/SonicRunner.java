@@ -27,6 +27,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.stereotype.Component;
+import org.springframework.web.bind.annotation.RequestMethod;
 
 import java.util.Objects;
 
@@ -57,7 +58,8 @@ public class SonicRunner implements ApplicationRunner {
         try {
 
             ConfList conf = confListService.searchByKey(ConfType.RESOURCE);
-            if (conf != null && Objects.equals(conf.getContent(), version)) {
+            if (conf != null && Objects.equals(conf.getContent(), version)
+                    && resourcesService.search("/users/displayNames", RequestMethod.POST.name()) != null) {
                 log.info("version: {}, resource has been init...", version);
                 return;
             }

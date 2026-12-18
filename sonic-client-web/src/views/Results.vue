@@ -91,7 +91,7 @@ onMounted(() => {
         <el-tag v-if="scope.row.strike === 'SYSTEM'" size="small"
           >{{ $t('routes.timedTask') }}
         </el-tag>
-        <span v-else>{{ scope.row.strike }}</span>
+        <span v-else>{{ $displayUserName(scope.row.strike) }}</span>
       </template>
     </el-table-column>
     <el-table-column

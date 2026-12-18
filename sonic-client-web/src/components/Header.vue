@@ -1,7 +1,7 @@
 <script setup>
 import { useStore } from 'vuex';
 import { useRoute, useRouter } from 'vue-router';
-import { onBeforeMount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeMount, onMounted, ref, watch } from 'vue';
 import {
   Fold,
   Expand,
@@ -18,6 +18,7 @@ import defaultLogo from '../assets/logo.png';
 import ProjectUpdate from './ProjectUpdate.vue';
 import logo from '../assets/logo.png';
 import axios from '../http/axios';
+import { displayUserName } from '../http/displayUserName';
 
 const { toClipboard } = useClipboard();
 
@@ -98,6 +99,9 @@ const dialogVisible = ref(false);
 const dialogToken = ref(false);
 const day = ref(14);
 const store = useStore();
+const userName = computed(
+  () => store.state.userInfo.displayName || displayUserName(store.state.userInfo.userName)
+);
 const router = useRouter();
 const route = useRoute();
 const projectData = ref([]);
@@ -263,16 +267,9 @@ const changeLocaleHandler = function (val) {
                 size="medium"
                 style="background: #409eff !important; margin-right: 5px"
               >
-                {{
-                  store.state.userInfo.userName &&
-                  store.state.userInfo.userName.length > 1
-                    ? store.state.userInfo.userName.substring(
-                        store.state.userInfo.userName.length - 2
-                      )
-                    : store.state.userInfo.userName
-                }}
+                {{ store.state.userInfo.displayName ? userName.slice(0, 2) : userName.slice(-2) }}
               </el-avatar>
-              {{ store.state.userInfo.userName }}
+              {{ userName }}
             </template>
             <el-menu-item index="1-0" @click="pushIndex('/Setting')">
               {{ $t('setting.title') }}
@@ -356,7 +353,7 @@ const changeLocaleHandler = function (val) {
         style="margin-left: 10px; word-break: break-all"
       >
         <el-form-item :label="$t('form.username')">
-          <span>{{ store.state.userInfo.userName }}</span>
+          <span>{{ userName }}</span>
         </el-form-item>
         <el-form-item :label="$t('form.role')">
           <el-tag size="small">

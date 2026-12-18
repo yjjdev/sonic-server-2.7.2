@@ -92,7 +92,7 @@ onMounted(() => {
             <span>{{ testCase['version'] }}</span>
           </el-form-item>
           <el-form-item :label="$t('stepListViewTS.designer')">
-            <span>{{ testCase['designer'] }}</span>
+            <span>{{ $displayUserName(testCase.designer) }}</span>
           </el-form-item>
           <el-form-item :label="$t('stepListViewTS.last')">
             <span>{{ testCase['editTime'] }}</span>

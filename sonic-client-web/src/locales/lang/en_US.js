@@ -577,6 +577,8 @@ const loginTS = {
   user: {
     inputUserName: 'Please input the account',
     inputPassword: 'Please input the password',
+    feishuLogin: 'Sign in with Feishu',
+    feishuUser: 'Feishu user',
     longin: 'Login',
     register: 'Register',
   },

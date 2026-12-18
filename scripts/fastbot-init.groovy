@@ -1,3 +1,4 @@
+import groovy.io.FileType
 import java.nio.file.Files
 import java.util.concurrent.TimeUnit
 
@@ -41,6 +42,9 @@ if (!adbFile.isFile() || !adbFile.canExecute()) {
 }
 List<String> adbDevice = [adb, '-s', serial]
 
+def executablePath = { File tool ->
+    tool.isFile() && tool.canExecute() ? tool.absolutePath : null
+}
 if (!aapt2) {
     def sdkRoots = [
         System.getenv('ANDROID_HOME'),
@@ -53,13 +57,27 @@ if (!aapt2) {
         versions.sort { version ->
             version.name.tokenize('.').collect { it.padLeft(6, '0') }.join('.')
         }
-        versions.reverse().findResult { version ->
-            File tool = new File(version, 'aapt2')
-            tool.isFile() && tool.canExecute() ? tool.absolutePath : null
-        }
+        versions.reverse().findResult { version -> executablePath(new File(version, 'aapt2')) }
     }
     if (!aapt2) {
-        aapt2 = 'aapt2' // 交由 Agent 的 PATH 查找。
+        def pathDirs = (System.getenv('PATH') ?: '').tokenize(File.pathSeparator)
+        def toolDirs = [
+            new File(sonicDir, 'tools/aapt2-8.13.2').absolutePath,
+            adbFile.absoluteFile.parent,
+            '/opt/homebrew/bin',
+            '/usr/local/bin'
+        ] + pathDirs
+        aapt2 = toolDirs.unique().findResult { dir -> executablePath(new File(dir, 'aapt2')) }
+    }
+    if (!aapt2) {
+        throw new IllegalStateException(
+            "Agent 找不到可执行的 aapt2。已检查 SDK：${sdkRoots.join('、')}，以及 Sonic 工具目录、ADB 所在目录、Homebrew 和 PATH。" +
+            "请安装 Android SDK Build-Tools，或将脚本开头的 aapt2 填为服务器上该工具的绝对路径。")
+    }
+} else {
+    File tool = new File(aapt2)
+    if (!tool.isAbsolute() || !executablePath(tool)) {
+        throw new IllegalStateException("请将 aapt2 填为 Agent 可以执行的文件的绝对路径。当前值：${aapt2}")
     }
 }
 
@@ -110,16 +128,53 @@ try {
         }
     }
 
+    Map<String, Long> expectedSizes = [:]
     jars.each { jar ->
-        run("推送 ${jar.name}", adbDevice + ['push', jar.absolutePath, '/sdcard/' + jar.name], stdout)
+        String target = '/sdcard/' + jar.name
+        expectedSizes[target] = jar.length()
+        run("推送 ${jar.name}", adbDevice + ['push', jar.absolutePath, target], stdout)
     }
-    run('推送 Fastbot 原生库', adbDevice + ['push'] + libs*.absolutePath + ['/data/local/tmp/'], stdout)
+
+    String deviceLibsDir = '/data/local/tmp/'
+    def recordLib = { File lib ->
+        String relativePath = libsDir.toPath().relativize(lib.toPath()).join('/')
+        expectedSizes[deviceLibsDir + relativePath] = lib.length()
+    }
+    libs.each { lib ->
+        if (lib.isDirectory()) {
+            lib.eachFileRecurse(FileType.FILES, recordLib)
+        } else if (lib.isFile()) {
+            recordLib(lib)
+        }
+    }
+    run('推送 Fastbot 原生库', adbDevice + ['push'] + libs*.absolutePath + [deviceLibsDir], stdout)
 
     String remoteStrings = '/sdcard/max.valid.strings'
     String stagedStrings = remoteStrings + '.' + UUID.randomUUID() + '.tmp'
     run('推送字符串资源', adbDevice + ['push', validStrings.absolutePath, stagedStrings], stdout)
     run('启用字符串资源', adbDevice + ['shell', 'mv', '-f', stagedStrings, remoteStrings], stdout)
-    return "Fastbot 初始化完成。设备 ${serial}，字符串来源 ${variant}。"
+    expectedSizes[remoteStrings] = validStrings.length()
+
+    // 从同一台设备读取每个目标文件的字节数，缺失或大小不符时让步骤失败。
+    def sizeCommands = expectedSizes.keySet().collect { path ->
+        String quotedPath = "'" + path.replace("'", "'\\''") + "'"
+        "wc -c < ${quotedPath}"
+    }
+    run("校验设备 ${serial} 上的推送文件",
+        adbDevice + ['shell', 'set -e; ' + sizeCommands.join('; ')], stdout)
+    def actualSizes = stdout.readLines('UTF-8')
+    if (actualSizes.size() != expectedSizes.size()) {
+        throw new IllegalStateException("设备 ${serial} 返回的文件大小数量不符：${actualSizes}")
+    }
+    def verified = []
+    expectedSizes.eachWithIndex { path, size, index ->
+        String actual = actualSizes[index].trim()
+        if (actual != size.toString()) {
+            throw new IllegalStateException("设备 ${serial} 的 ${path} 大小不符，预期 ${size} 字节，实际 ${actual} 字节")
+        }
+        verified << "${path}（${actual} 字节）"
+    }
+    return "Fastbot 初始化完成。设备 ${serial}，字符串来源 ${variant}。已校验 ${verified.join('；')}。"
 } finally {
     workDir.deleteDir()
 }

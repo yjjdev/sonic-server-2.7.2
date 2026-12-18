@@ -469,7 +469,7 @@ onUnmounted(() => {
             <el-tag v-if="results['strike'] === 'SYSTEM'" size="small"
               >{{ $t('routes.timedTask') }}
             </el-tag>
-            <span v-else>{{ results['strike'] }}</span>
+            <span v-else>{{ $displayUserName(results.strike) }}</span>
           </el-form-item>
           <el-form-item :label="$t('resultDetailTS.page.runStatus')">
             <el-tag v-if="results['status'] === 1" type="success" size="small"

@@ -52,6 +52,10 @@ public class Users implements Serializable, TypeConverter<Users, UsersDTO> {
     @Unique(value = "UNI_USER_NAME", columns = "user_name")
     private String userName;
 
+    @TableField("display_name")
+    @Column(value = "display_name", comment = "显示姓名")
+    private String displayName;
+
     @TableField
     @Column(value = "source", isNull = false, defaultValue = UserLoginType.LOCAL, comment = "用户来源")
     String source = UserLoginType.LOCAL;

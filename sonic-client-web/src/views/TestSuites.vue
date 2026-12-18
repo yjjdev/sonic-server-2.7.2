@@ -228,6 +228,7 @@ onMounted(() => {
               align="center"
               show-overflow-tooltip
             >
+              <template #default="{ row }">{{ $displayUserName(row.designer) }}</template>
             </el-table-column>
           </el-table>
           <template #reference>

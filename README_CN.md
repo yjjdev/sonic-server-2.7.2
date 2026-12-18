@@ -61,3 +61,13 @@ mvn package
 ## 开源许可协议
 
 [License](LICENSE)
+
+## 飞书登录
+
+控制端从本地的 `.env.feishu` 读取 `FEISHU_APP_ID`、`FEISHU_APP_SECRET` 和 `FEISHU_REDIRECT_URI`。请在飞书开放平台应用的「安全设置」中登记完全一致的重定向 URL。本机 Docker 环境使用 `http://localhost:3000/Login`，部署到其他地址时请同步更新该配置。
+
+本地 Docker 部署可在原有 Compose 参数中加入 `-f docker-compose.feishu.yml` 以挂载新构建的控制端 JAR。先使用 JDK 17 和 Maven 执行 `mvn -pl sonic-server-controller -am package -DskipTests`，再在 `sonic-client-web` 中执行 `npm ci --legacy-peer-deps` 和 `npm run build`。前端通过 `docker-compose.local.yml` 挂载构建产物。重建控制端容器后即可加载飞书配置。
+
+首次授权会创建独立的 Sonic 用户，后续授权通过飞书返回的 Open ID 找到该用户。现有账号仍通过原入口登录。
+
+如果新版 Node.js 报错 `__dirname is not defined in ES module scope`，可在前端目录用 `node --no-experimental-require-module node_modules/vite/bin/vite.js build` 构建。
