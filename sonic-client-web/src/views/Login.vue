@@ -30,6 +30,7 @@ const config = ref({
   registerEnable: false,
   normalEnable: false,
   ldapEnable: false,
+  feishuEnable: false,
 });
 const getLoginConfig = () => {
   axios.get('/controller/users/loginConfig').then((resp) => {
@@ -39,18 +40,58 @@ const getLoginConfig = () => {
     }
   });
 };
+const finishLogin = (token) => {
+  store.commit('changeLogin', token);
+  router.replace(route.query.redirect || '/');
+};
+const feishuLoading = ref(false);
+const startFeishu = async () => {
+  feishuLoading.value = true;
+  try {
+    const resp = await axios.post('/controller/users/login/feishu/start');
+    if (resp.code === 2000) {
+      sessionStorage.setItem('sonic.feishu.redirect', route.query.redirect || '/');
+      window.location.assign(resp.data);
+    }
+  } catch {
+    // The HTTP client displays request errors.
+  } finally {
+    feishuLoading.value = false;
+  }
+};
+const completeFeishu = async () => {
+  const { code, state, error } = route.query;
+  if (typeof state !== 'string' || (!code && !error)) return;
+
+  const redirect = sessionStorage.getItem('sonic.feishu.redirect') || '/';
+  sessionStorage.removeItem('sonic.feishu.redirect');
+  feishuLoading.value = true;
+  try {
+    await router.replace({ path: route.path, query: { redirect } });
+    if (error) {
+      ElMessage.error($t('dialog.error'));
+      return;
+    }
+    const resp = await axios.post('/controller/users/login/feishu/complete', {
+      code,
+      state,
+    });
+    if (resp.code === 2000) {
+      store.commit('clearAuth');
+      finishLogin(resp.data);
+    }
+  } catch {
+    // The HTTP client displays request errors.
+  } finally {
+    feishuLoading.value = false;
+  }
+};
 const loginPost = (u) => {
   loading.value = true;
   axios.post('/controller/users/login', u).then((resp) => {
     loading.value = false;
     if (resp.code === 2000) {
-      store.commit('changeLogin', resp.data);
-      if (route.query.redirect) {
-        const { redirect } = route.query;
-        router.replace(redirect);
-      } else {
-        router.replace({ path: '/' });
-      }
+      finishLogin(resp.data);
     }
   });
 };
@@ -88,6 +129,7 @@ const registerIn = () => {
 const loading = ref(false);
 onMounted(() => {
   getLoginConfig();
+  completeFeishu();
 });
 </script>
 
@@ -225,6 +267,15 @@ onMounted(() => {
           </el-form>
         </el-tab-pane>
       </el-tabs>
+      <el-button
+        v-if="config.feishuEnable"
+        type="primary"
+        style="width: 100%; margin-top: 16px"
+        :loading="feishuLoading"
+        @click="startFeishu"
+      >
+        {{ $t('loginTS.user.feishuLogin') }}
+      </el-button>
     </el-card>
   </div>
 </template>

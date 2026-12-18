@@ -59,7 +59,7 @@ const stopDebug = () => {
         size="mini"
         style="float: right; cursor: pointer"
       >
-        {{ user + ' ' + $t('devices.status.' + status) }}
+        {{ $displayUserName(user) + ' ' + $t('devices.status.' + status) }}
       </el-tag>
     </template>
   </el-popconfirm>

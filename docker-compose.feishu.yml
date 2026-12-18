@@ -1,0 +1,9 @@
+services:
+  sonic-server-controller:
+    volumes:
+      - type: bind
+        source: ./sonic-server-controller/target/sonic-server-controller.jar
+        target: /sonic-server-controller.jar
+        read_only: true
+        bind:
+          create_host_path: false

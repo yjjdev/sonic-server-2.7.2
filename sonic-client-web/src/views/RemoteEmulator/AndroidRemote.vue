@@ -582,13 +582,7 @@ const saveLogcat = () => {
 const sendCmd = () => {
   if (cmdInput.value.length > 0 && cmdIsDone.value === true) {
     cmdIsDone.value = false;
-    cmdOutPut.value.push(
-      JSON.parse(
-        JSON.stringify(
-          `<span style='color: #409EFF'>${cmdUser.value}</span>:/ $ ${cmdInput.value}`
-        )
-      )
-    );
+    cmdOutPut.value.push({ userName: cmdUser.value, command: cmdInput.value });
     terminalWebsocket.send(
       JSON.stringify({
         type: 'command',
@@ -3134,11 +3128,12 @@ const checkAlive = () => {
                     noresize
                     :style="'height:' + terminalHeight + 'px;min-height:450px'"
                   >
-                    <div
-                      v-for="c in cmdOutPut"
-                      style="white-space: pre-wrap"
-                      v-html="c"
-                    ></div>
+                    <div v-for="line in cmdOutPut" style="white-space: pre-wrap">
+                      <template v-if="typeof line === 'object' && line !== null">
+                        <span style="color: #409eff">{{ $displayUserName(line.userName) }}</span>:/ $ {{ line.command }}
+                      </template>
+                      <span v-else v-html="line"></span>
+                    </div>
                   </el-scrollbar>
                   <div style="display: flex; margin-top: 10px">
                     <el-input
@@ -3147,7 +3142,7 @@ const checkAlive = () => {
                       :placeholder="$t('androidRemoteTS.code.inputSend')"
                       @keyup.enter="sendCmd"
                     >
-                      <template #prepend>{{ cmdUser + ':/ $' }}</template>
+                      <template #prepend>{{ $displayUserName(cmdUser) + ':/ $' }}</template>
                     </el-input>
                     <el-button
                       size="mini"
@@ -3345,7 +3340,7 @@ const checkAlive = () => {
                       >{{ testCase['version'] }}
                     </el-descriptions-item>
                     <el-descriptions-item :label="$t('stepListViewTS.designer')"
-                      >{{ testCase['designer'] }}
+                      >{{ $displayUserName(testCase.designer) }}
                     </el-descriptions-item>
                     <el-descriptions-item :label="$t('stepListViewTS.last')"
                       >{{ testCase['editTime'] }}

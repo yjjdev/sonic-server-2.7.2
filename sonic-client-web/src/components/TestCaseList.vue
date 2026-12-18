@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted, watch } from 'vue';
+import { computed, ref, onMounted, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import { useRouter } from 'vue-router';
 
@@ -7,6 +7,7 @@ import { useI18n } from 'vue-i18n';
 import TestCaseUpdate from './TestCaseUpdate.vue';
 import Pageable from './Pageable.vue';
 import axios from '../http/axios';
+import { displayUserName } from '../http/displayUserName';
 
 const { t: $t } = useI18n();
 
@@ -122,7 +123,13 @@ const getModuleList = () => {
       }
     });
 };
-const caseAuthorList = ref([]);
+const caseAuthors = ref([]);
+const caseAuthorList = computed(() =>
+  caseAuthors.value.map((userName) => ({
+    text: displayUserName(userName),
+    value: userName,
+  }))
+);
 const getCaseAuthorList = () => {
   axios
     .get('/controller/testCases/listAllCaseAuthor', {
@@ -133,9 +140,7 @@ const getCaseAuthorList = () => {
     })
     .then((resp) => {
       if (resp.code === 2000) {
-        resp.data.map((item) => {
-          caseAuthorList.value.push({ text: item, value: item });
-        });
+        caseAuthors.value = resp.data;
       }
     });
 };
@@ -258,7 +263,9 @@ defineExpose({ open });
       align="center"
       column-key="caseAuthorName"
       :filters="caseAuthorList"
-    />
+    >
+      <template #default="{ row }">{{ $displayUserName(row.designer) }}</template>
+    </el-table-column>
     <el-table-column
       min-width="180"
       :label="$t('testcase.editTime')"

@@ -35,13 +35,17 @@ import org.cloud.sonic.controller.models.domain.Users;
 import org.cloud.sonic.controller.models.dto.UsersDTO;
 import org.cloud.sonic.controller.models.http.ChangePwd;
 import org.cloud.sonic.controller.models.http.UserInfo;
+import org.cloud.sonic.controller.models.interfaces.UserLoginType;
 import org.cloud.sonic.controller.services.RolesServices;
 import org.cloud.sonic.controller.services.UsersService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.stream.Collectors;
 
 /**
  * @author ZhouYiXun
@@ -61,12 +65,45 @@ public class UsersController {
     @Autowired
     private JWTTokenTool jwtTokenTool;
 
+    @Autowired
+    private FeishuLoginController feishuLoginController;
+
     @WebAspect
     @WhiteUrl
     @Operation(summary = "获取登录配置", description = "获取登录信息配置")
     @GetMapping("/loginConfig")
     public RespModel<?> getLoginConfig() {
-        return new RespModel(RespEnum.SEARCH_OK, usersService.getLoginConfig());
+        var config = usersService.getLoginConfig();
+        config.put("feishuEnable", feishuLoginController.isEnabled());
+        return new RespModel<>(RespEnum.SEARCH_OK, config);
+    }
+
+    @WhiteUrl
+    @Operation(summary = "批量查询用户显示姓名")
+    @PostMapping("/displayNames")
+    public RespModel<Map<String, String>> getDisplayNames(@RequestHeader("SonicToken") String token,
+                                                         @RequestBody List<String> userNames) {
+        if (!jwtTokenTool.verify(token)) {
+            return new RespModel<>(RespEnum.UNAUTHORIZED);
+        }
+        List<String> feishuUsers = userNames.stream()
+                .filter(Objects::nonNull)
+                .filter(name -> name.matches("feishu_[0-9a-f]{64}"))
+                .distinct()
+                .limit(100)
+                .toList();
+        if (feishuUsers.isEmpty()) {
+            return new RespModel<>(RespEnum.SEARCH_OK, Map.of());
+        }
+        Map<String, String> names = usersService.lambdaQuery()
+                .select(Users::getUserName, Users::getDisplayName)
+                .eq(Users::getSource, UserLoginType.FEISHU)
+                .in(Users::getUserName, feishuUsers)
+                .isNotNull(Users::getDisplayName)
+                .list().stream()
+                .filter(user -> !user.getDisplayName().isBlank())
+                .collect(Collectors.toMap(Users::getUserName, Users::getDisplayName));
+        return new RespModel<>(RespEnum.SEARCH_OK, names);
     }
 
     @WebAspect
@@ -99,7 +136,7 @@ public class UsersController {
     @Operation(summary = "注册", description = "注册用户")
     @PostMapping("/register")
     public RespModel<String> register(@Validated @RequestBody UsersDTO users) throws SonicException {
-        usersService.register(users.convertTo());
+        usersService.register(users.convertTo().setDisplayName(null));
         return new RespModel<>(2000, "ok.register");
     }
 

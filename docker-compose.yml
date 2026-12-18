@@ -23,8 +23,9 @@ services:
       - mysql-data:/var/lib/mysql
     networks:
       - sonic-network
-    restart: unless-stopped
+    restart: always
   sonic-server-eureka:
+    restart: always
     image: "sonicorg/sonic-server-eureka:v2.7.2"
     hostname: sonic-server-eureka
     environment:
@@ -54,9 +55,12 @@ services:
       - sonic-server-eureka
     networks:
       - sonic-network
-    restart: on-failure
+    restart: always
   sonic-server-controller:
     image: "sonicorg/sonic-server-controller:v2.7.2"
+    env_file:
+      - path: ./.env.feishu
+        required: false
     environment:
       - SONIC_EUREKA_USERNAME
       - SONIC_EUREKA_PASSWORD
@@ -90,7 +94,7 @@ services:
         condition: service_started
       sonic-mysql:
         condition: service_healthy
-    restart: on-failure
+    restart: always
   sonic-server-folder:
     image: "sonicorg/sonic-server-folder:v2.7.2"
     environment:
@@ -112,14 +116,14 @@ services:
       - ./logs/:/logs/
     depends_on:
       - sonic-server-eureka
-    restart: on-failure
+    restart: always
   sonic-client-web:
     image: "sonicorg/sonic-client-web:v2.7.2"
     networks:
       - sonic-network
     depends_on:
       - sonic-server-gateway
-    restart: on-failure
+    restart: always
     ports:
       - "${SONIC_SERVER_PORT}:80"
 

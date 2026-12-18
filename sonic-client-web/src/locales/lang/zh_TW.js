@@ -510,6 +510,8 @@ const loginTS = {
   user: {
     inputUserName: '請輸入帳戶名',
     inputPassword: '請輸入密碼',
+    feishuLogin: '飛書登入',
+    feishuUser: '飛書使用者',
     longin: '登入',
     register: '註冊',
   },

@@ -567,6 +567,8 @@ const loginTS = {
   user: {
     inputUserName: '请输入账户名',
     inputPassword: '请输入密码',
+    feishuLogin: '飞书登录',
+    feishuUser: '飞书用户',
     longin: '登 入',
     register: '注 册',
   },

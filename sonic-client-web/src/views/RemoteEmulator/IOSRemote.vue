@@ -2488,7 +2488,7 @@ const checkAlive = () => {
                       >{{ testCase['version'] }}
                     </el-descriptions-item>
                     <el-descriptions-item :label="$t('stepListViewTS.designer')"
-                      >{{ testCase['designer'] }}
+                      >{{ $displayUserName(testCase.designer) }}
                     </el-descriptions-item>
                     <el-descriptions-item :label="$t('stepListViewTS.last')"
                       >{{ testCase['editTime'] }}

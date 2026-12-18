@@ -22,6 +22,7 @@ import { setupRouter, router } from './router/index.js';
 import store from './store/index.js';
 import 'element-plus/dist/index.css';
 import axios from './http/axios';
+import { displayUserName } from './http/displayUserName';
 import { setupI18n, $tc } from './locales/setupI18n';
 
 async function initApp() {
@@ -29,6 +30,7 @@ async function initApp() {
 
   // 国际化
   await setupI18n(app);
+  app.config.globalProperties.$displayUserName = displayUserName;
 
   // 初始化组件库
   app.use(ElementPlus);
@@ -67,7 +69,7 @@ initApp().then(() => {
         if (resp.code === 2000) {
           store.commit('setUserInfo', resp.data);
           ElMessage.success({
-            message: `${$tc('dialog.welcome')}${store.state.userInfo.userName}`,
+            message: `${$tc('dialog.welcome')}${resp.data.displayName || displayUserName(resp.data.userName)}`,
           });
           next();
         }

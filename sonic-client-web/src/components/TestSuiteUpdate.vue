@@ -403,7 +403,9 @@ onMounted(() => {
               prop="designer"
               align="center"
               show-overflow-tooltip
-            />
+            >
+              <template #default="{ row }">{{ $displayUserName(row.designer) }}</template>
+            </el-table-column>
             <el-table-column
               min-width="180"
               :label="$t('testcase.editTime')"

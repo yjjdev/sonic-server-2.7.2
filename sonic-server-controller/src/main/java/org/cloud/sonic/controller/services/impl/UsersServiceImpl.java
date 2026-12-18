@@ -104,6 +104,10 @@ public class UsersServiceImpl extends SonicServiceImpl<UsersMapper, Users> imple
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void register(Users users) throws SonicException {
+        if (users.getUserName().regionMatches(true, 0, UserLoginType.FEISHU_PREFIX, 0,
+                UserLoginType.FEISHU_PREFIX.length())) {
+            throw new SonicException("register.repeat.username");
+        }
         if (registerEnable) {
             try {
                 users.setPassword(DigestUtils.md5DigestAsHex(users.getPassword().getBytes()));
@@ -120,6 +124,9 @@ public class UsersServiceImpl extends SonicServiceImpl<UsersMapper, Users> imple
     @Override
     public String login(UserInfo userInfo) {
         Users users = findByUserName(userInfo.getUserName());
+        if (users != null && UserLoginType.FEISHU.equals(users.getSource())) {
+            return null;
+        }
         String token = null;
         if (users == null) {
             if (checkLdapAuthenticate(userInfo, true)) {
@@ -148,6 +155,10 @@ public class UsersServiceImpl extends SonicServiceImpl<UsersMapper, Users> imple
         filter.and(new EqualsFilter("objectclass", objectClass)).and(new EqualsFilter(userId, username));
         try {
             boolean authResult = ldapTemplate.authenticate(userBaseDN, filter.toString(), password);
+            if (create && username.regionMatches(true, 0, UserLoginType.FEISHU_PREFIX, 0,
+                    UserLoginType.FEISHU_PREFIX.length())) {
+                return false;
+            }
             if (create && authResult) {
                 save(buildUser(userInfo));
             }
@@ -209,7 +220,9 @@ public class UsersServiceImpl extends SonicServiceImpl<UsersMapper, Users> imple
     public CommentPage<UsersDTO> listUsers(Page<Users> page, String userName) {
 
         Page<Users> users = lambdaQuery()
-                .like(!StringUtils.isEmpty(userName), Users::getUserName, userName)
+                .and(StringUtils.hasText(userName), query -> query
+                        .like(Users::getUserName, userName)
+                        .or().like(Users::getDisplayName, userName))
                 .orderByDesc(Users::getId)
                 .page(page);
 

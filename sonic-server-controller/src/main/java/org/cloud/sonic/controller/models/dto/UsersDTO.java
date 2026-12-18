@@ -1,5 +1,6 @@
 package org.cloud.sonic.controller.models.dto;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Positive;
@@ -27,6 +28,9 @@ public class UsersDTO implements Serializable, TypeConverter<UsersDTO, Users> {
     @NotBlank
     @Schema(description = "用户名称", required = true, example = "ZhouYiXun")
     String userName;
+
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    String displayName;
 
     @NotBlank
     @Schema(description = "用户密码", required = true, example = "123456")
