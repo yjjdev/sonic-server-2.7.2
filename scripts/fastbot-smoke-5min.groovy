@@ -293,6 +293,7 @@ echo '${marker} READY'
     long summarizedCrashes = 0
     long summarizedAnrs = 0
     String automationConflict = null
+    boolean incompatibleRotationApi = false
     Map activeIssue = null
     String pendingAnrHeader = null
     String pendingAnrProcess = null
@@ -446,6 +447,9 @@ status=\$?
                 activitySection.add(listedActivity.group(1))
             } else if (message.contains('UiAutomationService') && message.contains('already registered')) {
                 automationConflict = message.take(500)
+            } else if (message.contains('NoSuchMethodError') &&
+                (message.contains('freezeRotation(') || message.contains('thawRotation('))) {
+                incompatibleRotationApi = true
             } else if (message.contains('NoSuchMethodException') && compatibilityWarnings.size() < 5) {
                 compatibilityWarnings.add(message.take(300))
             }
@@ -659,6 +663,9 @@ ${performanceSnapshots ? "snapshot > '${runDir}/performance-after.txt' 2>&1 && e
 
     if (automationConflict) {
         runErrors << "Android UiAutomation 注册冲突：${automationConflict}"
+    }
+    if (incompatibleRotationApi) {
+        runErrors << '设备上的 monkeyq.jar 仍在调用旧版旋转接口。请更新 Agent 上的 monkeyq.jar 并重新运行 fastbot-init.groovy。'
     }
     if (fastbotInvoked && (exitCode == null || exitCode != 0)) {
         runErrors << (exitCode == null

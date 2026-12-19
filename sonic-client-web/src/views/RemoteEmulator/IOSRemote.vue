@@ -1385,7 +1385,7 @@ const checkAlive = () => {
     :idle-count="idleCount"
     :remote-timeout="remoteTimeout"
     :idle-timeout="idleTimeout"
-    @close="close"
+    @back="close"
   />
   <div style="padding: 20px">
     <el-row

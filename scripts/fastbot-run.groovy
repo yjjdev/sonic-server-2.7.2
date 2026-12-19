@@ -3,10 +3,12 @@ import org.cloud.sonic.agent.bridge.android.AndroidDeviceBridgeTool
 import org.cloud.sonic.agent.common.interfaces.StepType
 
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import java.util.regex.Pattern
 
-// 粘贴到 Sonic 的 Android「自定义脚本」Groovy 步骤。先运行 fastbot-init.groovy。
+// 目标设备上 fastbot-init.groovy 执行成功后，直接运行此正式测试步骤。
+File agentMonkeyJar = new File('/Users/luozi/Sonic/Fastbot_Android/monkeyq.jar') // 与初始化脚本的 fastbotDir 对应。
 String packageName = androidStepHandler.globalParams?.getString('AndroidTestApk')?.trim()
 String scenario = 'baseline' // 可填账号、安装状态或测试网络，便于对比。
 String profile = 'both' // both 依次跑 explore 和 stress。也可以指定其中一个。
@@ -175,11 +177,15 @@ Map runFastbotRound(Map settings, String profile, int minutes, long seed) {
     String entryArg = "'" + entryUri.replace("'", "'\\''") + "'"
     String entryFlags = entryUri ? "--intentaction android.intent.action.VIEW --intentdata ${entryArg}" : ''
     String checkEntry = entryUri ? """
-entry=\$(cmd package resolve-activity --brief -a android.intent.action.VIEW -d ${entryArg} | tail -n 1)
-case "\$entry" in
-    '${packageName}'/*) echo 'ENTRY' "\$entry" ;;
-    *) echo '深链没有默认解析到目标包 ${packageName}，请检查测试包的深链配置'; exit 1 ;;
-esac
+if command -v cmd >/dev/null 2>&1 && cmd package help >/dev/null 2>&1; then
+    entry=\$(cmd package resolve-activity --brief -a android.intent.action.VIEW -d ${entryArg} | tail -n 1)
+    case "\$entry" in
+        '${packageName}'/*) echo 'ENTRY' "\$entry" ;;
+        *) echo '深链没有默认解析到目标包 ${packageName}，请检查测试包的深链配置'; exit 1 ;;
+    esac
+else
+    echo 'ENTRY 设备启动时按目标包校验深链'
+fi
 """ : ''
     int throttleMs = settings.throttleOverrideMs != null ? settings.throttleOverrideMs : (profile == 'stress' ? 350 : 600)
     def device = androidStepHandler.iDevice
@@ -190,23 +196,79 @@ esac
     String serial = device.serialNumber
 
     def jars = ['/sdcard/monkeyq.jar', '/sdcard/framework.jar', '/sdcard/fastbot-thirdpart.jar']
+    // Android 5.1 的 toolbox 没有 pidof。
+    String processHelpers = '''
+process_ids() {
+    if command -v pidof >/dev/null 2>&1; then
+        pidof "$@"
+        return
+    fi
+    ps | while read -r user pid fields; do
+        case "$pid" in ''|*[!0-9]*) continue ;; esac
+        name=${fields##* }
+        for process in "$@"; do
+            if [ "$name" = "$process" ]; then
+                echo "$pid"
+                break
+            fi
+        done
+    done
+}
+process_running() {
+    [ -n "$(process_ids "$@")" ]
+}
+'''
+    String timeoutHelper = '''
+run_timed() (
+    grace=$1
+    limit=$2
+    shift 2
+    if command -v timeout >/dev/null 2>&1 && timeout --help 2>&1 | grep -q -- '-k'; then
+        exec timeout -k "$grace" "$limit" "$@"
+    fi
+    "$@" &
+    command_pid=$!
+    (
+        trap 'kill "$timer_pid" 2>/dev/null; exit' HUP INT TERM
+        sleep "$limit" &
+        timer_pid=$!
+        wait "$timer_pid" || exit
+        kill -TERM "$command_pid" 2>/dev/null || exit
+        sleep "$grace" &
+        timer_pid=$!
+        wait "$timer_pid" || exit
+        kill -KILL "$command_pid" 2>/dev/null || :
+    ) &
+    watchdog_pid=$!
+    trap 'kill "$command_pid" "$watchdog_pid" 2>/dev/null; exit 130' HUP INT TERM
+    wait "$command_pid"
+    status=$?
+    kill "$watchdog_pid" 2>/dev/null || :
+    wait "$watchdog_pid" 2>/dev/null || :
+    exit "$status"
+)
+'''
     String runId = UUID.randomUUID().toString()
     String runDir = "/sdcard/sonic-fastbot/${packageName}/${runId}"
     String marker = 'SONIC_FASTBOT_' + runId.replace('-', '_')
     StringBuilder preflight = new StringBuilder()
     String check = """
+${processHelpers}
 pm path '${packageName}' | grep -q '^package:' || { echo '未安装目标包 ${packageName}'; exit 1; }
 for jar in ${jars.join(' ')}; do
-    [ -r "\$jar" ] && [ -s "\$jar" ] || { echo "缺少或无法读取 \$jar"; exit 1; }
+    [ -r "\$jar" ] && [ -s "\$jar" ] || { echo "缺少或无法读取 \$jar，请先在该设备运行 fastbot-init.groovy"; exit 1; }
 done
-command -v timeout >/dev/null && command -v tee >/dev/null && command -v pidof >/dev/null || { echo '设备缺少 timeout、tee 或 pidof'; exit 1; }
-if pidof com.android.commands.monkey >/dev/null; then
+if command -v sha256sum >/dev/null && monkey_hash=\$(sha256sum /sdcard/monkeyq.jar 2>/dev/null); then
+    echo "MONKEY_SHA256 \${monkey_hash%% *}"
+fi
+if process_running com.android.commands.monkey; then
     echo '设备上仍有 Fastbot 进程，请等上一轮结束后再运行'
     exit 1
 fi
 ${requireXPathActions ? "test -s /sdcard/max.xpath.actions || { echo '缺少 /sdcard/max.xpath.actions'; exit 1; }" : ''}
 ${checkEntry}
 mkdir -p '/sdcard/sonic-fastbot/${packageName}' && mkdir '${runDir}' || exit 1
+echo "ANDROID_API \$(getprop ro.build.version.sdk)"
 for config in /data/local/tmp/max.config /sdcard/max.config; do
     [ ! -f "\$config" ] || echo "CONFIG \$config"
 done
@@ -218,6 +280,13 @@ echo '${marker} READY'
     List<String> preflightLines = preflight.toString().readLines()
     if (!preflightLines.contains(marker + ' READY')) {
         throw new IllegalStateException("Fastbot 前置检查失败：${preflight.toString().trim()}")
+    }
+    String deviceMonkeySha256 = preflightLines.find { it ==~ /MONKEY_SHA256 [0-9a-f]{64}/ }?.substring('MONKEY_SHA256 '.length())
+    if (settings.agentMonkeySha256 && deviceMonkeySha256) {
+        if (deviceMonkeySha256 != settings.agentMonkeySha256) {
+            throw new IllegalStateException('手机上的 /sdcard/monkeyq.jar 与 Agent 上的文件不同，请在该设备重新运行 fastbot-init.groovy。')
+        }
+        log.sendStepLog(StepType.INFO, 'Fastbot JAR 校验', '手机和 Agent 上的 monkeyq.jar 一致')
     }
     def deviceConfigs = preflightLines.findAll { it.startsWith('CONFIG ') }.collect { it.substring(7) }
     if (deviceConfigs) {
@@ -293,6 +362,7 @@ echo '${marker} READY'
     long summarizedCrashes = 0
     long summarizedAnrs = 0
     String automationConflict = null
+    boolean incompatibleRotationApi = false
     Map activeIssue = null
     String pendingAnrHeader = null
     String pendingAnrProcess = null
@@ -311,16 +381,22 @@ echo '${marker} READY'
         String shortComponent = activity.startsWith(packageName + '.')
             ? "${packageName}/${activity.substring(packageName.length())}" : component
         String action = restart ? """
-launcher=\$(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p '${packageName}' | tail -n 1)
-case "\$launcher" in
-    '${packageName}'/*) am start -S -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "\$launcher" ;;
-    *) exit 1 ;;
-esac
-""" : 'input keyevent KEYCODE_BACK'
+if command -v cmd >/dev/null 2>&1 && cmd package help >/dev/null 2>&1; then
+    launcher=\$(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p '${packageName}' | tail -n 1)
+    case "\$launcher" in
+        '${packageName}'/*) am start -S -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "\$launcher" ;;
+        *) exit 1 ;;
+    esac
+else
+    am start -S -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p '${packageName}'
+fi
+""" : 'input keyevent 4'
         // 再核对当前焦点与 Fastbot 进程，避免把返回键发给系统或其他 App。
         String request = """
-pidof com.android.commands.monkey >/dev/null || exit 1
-focus=\$(dumpsys -t 3 window windows | grep -m 1 'mCurrentFocus=')
+${processHelpers}
+${timeoutHelper}
+process_running com.android.commands.monkey || exit 1
+focus=\$(run_timed 1 3 dumpsys window windows | grep -m 1 'mCurrentFocus=')
 case "\$focus" in
     *' ${component}}'*|*' ${shortComponent}}'*) ;;
     *) exit 1 ;;
@@ -446,6 +522,9 @@ status=\$?
                 activitySection.add(listedActivity.group(1))
             } else if (message.contains('UiAutomationService') && message.contains('already registered')) {
                 automationConflict = message.take(500)
+            } else if (message.contains('NoSuchMethodError') &&
+                (message.contains('freezeRotation(') || message.contains('thawRotation('))) {
+                incompatibleRotationApi = true
             } else if (message.contains('NoSuchMethodException') && compatibilityWarnings.size() < 5) {
                 compatibilityWarnings.add(message.take(300))
             }
@@ -454,15 +533,18 @@ status=\$?
 
     String runFlags = [entryFlags, bugreport ? '--bugreport' : ''].findAll { it }.join(' ')
     String openEntry = entryUri ? """
-    timeout -k 3 20 am start -W -a android.intent.action.VIEW -d ${entryArg} -p '${packageName}' || {
+    entry_output=\$(run_timed 3 20 am start -W -a android.intent.action.VIEW -d ${entryArg} -p '${packageName}' 2>&1)
+    entry_status=\$?
+    echo "\$entry_output"
+    if [ "\$entry_status" -ne 0 ] || echo "\$entry_output" | grep -q '^Error'; then
         echo '无法打开本轮深链入口'; echo 1 > '${runDir}/exit-code'; exit 1;
-    }
+    fi
 """ : ''
     // Driver 会话关闭后，OPPO Android 10 上仍可能留有持有 UiAutomation 的 instrumentation 进程。
-    String releaseUia = '''
+    String releaseUia = processHelpers + '''
 am force-stop io.appium.uiautomator2.server && am force-stop io.appium.uiautomator2.server.test || exit 1
 attempt=0
-while pidof io.appium.uiautomator2.server io.appium.uiautomator2.server.test >/dev/null; do
+while process_running io.appium.uiautomator2.server io.appium.uiautomator2.server.test; do
     attempt=$((attempt + 1))
     if [ "$attempt" -ge 10 ]; then
         echo 'UIAutomator2 进程在停止后仍未退出'
@@ -481,16 +563,16 @@ echo 'UIA_RELEASED'
     String snapshotFunction = '''
 snapshot() {
     echo "time=$(date '+%Y-%m-%d %H:%M:%S')"
-    echo "pid=$(pidof 'APP_PACKAGE')"
+    echo "pid=$(process_ids 'APP_PACKAGE')"
     echo '[meminfo]'
-    dumpsys -t 8 meminfo 'APP_PACKAGE' || echo "meminfo exit=$?"
+    run_timed 1 8 dumpsys meminfo 'APP_PACKAGE' || echo "meminfo exit=$?"
     echo '[gfxinfo]'
-    dumpsys -t 8 gfxinfo 'APP_PACKAGE' framestats || echo "gfxinfo exit=$?"
+    run_timed 1 8 dumpsys gfxinfo 'APP_PACKAGE' framestats || echo "gfxinfo exit=$?"
     echo '[thermalservice]'
-    dumpsys -t 8 thermalservice || echo "thermalservice exit=$?"
+    run_timed 1 8 dumpsys thermalservice || echo "thermalservice exit=$?"
 }
     '''.replace('APP_PACKAGE', packageName)
-    // 由设备端约束最长时长，tee 保存原始输出，退出码单独传回以免被管道覆盖。
+    // 由设备端约束最长时长，退出码单独传回以免被日志管道覆盖。
     String recorder = '''
 (
     cd 'RUN_DIR' || exit 1
@@ -536,6 +618,8 @@ stop_video() {
     '''.replace('RUN_DIR', runDir)
     String command = """
 umask 077
+${processHelpers}
+${timeoutHelper}
 ${performanceSnapshots ? snapshotFunction : ''}
 ${performanceSnapshots ? "snapshot > '${runDir}/performance-before.txt' 2>&1 && echo '${marker} PERF_BEFORE'" : ''}
 start=\$(date '+%m-%d %H:%M:%S.000')
@@ -548,7 +632,11 @@ stop_logcat() {
     wait "\$events_pid" "\$crash_pid" 2>/dev/null || :
 }
 ${recorder}
-tail -n +1 -f '${runDir}/logcat-events.log' 2>/dev/null &
+if command -v tail >/dev/null 2>&1; then
+    tail -n +1 -f '${runDir}/logcat-events.log' 2>/dev/null &
+else
+    logcat -b events -v threadtime -T "\$start" am_crash:I am_anr:I '*:S' 2>/dev/null &
+fi
 watch_pid=\$!
 stop_media() {
     kill "\$watch_pid" 2>/dev/null || :
@@ -557,15 +645,25 @@ stop_media() {
 }
 trap 'stop_logcat; stop_media' EXIT
 trap 'exit 1' HUP INT TERM
+write_fastbot_log() {
+    if command -v tee >/dev/null 2>&1; then
+        tee '${runDir}/fastbot.log'
+    else
+        while IFS= read -r line || [ -n "\$line" ]; do
+            printf '%s\\n' "\$line" && printf '%s\\n' "\$line" >&3 || return 1
+        done 3>'${runDir}/fastbot.log'
+    fi
+}
 (
     ${openEntry}
-    CLASSPATH=${jars.join(':')} timeout -k 15 ${(minutes + 10L) * 60L} app_process ${vmFlags} /system/bin com.android.commands.monkey.Monkey \\
+    export CLASSPATH='${jars.join(':')}'
+    run_timed 15 ${(minutes + 10L) * 60L} app_process ${vmFlags} /system/bin com.android.commands.monkey.Monkey \\
         -p '${packageName}' --agent reuseq -s ${seed} --running-minutes ${minutes} --throttle ${throttleMs} \\
         ${runFlags} --output-directory '${runDir}/fastbot' -v -v
     printf '%s\\n' "\$?" > '${runDir}/exit-code'
-) 2>&1 | tee '${runDir}/fastbot.log'
-tee_status=\$?
-if [ "\$tee_status" -eq 0 ] && [ -s '${runDir}/exit-code' ]; then
+) 2>&1 | write_fastbot_log
+log_status=\$?
+if [ "\$log_status" -eq 0 ] && [ -s '${runDir}/exit-code' ]; then
     printf '\\n%s %s\\n' '${marker} EXIT' "\$(cat '${runDir}/exit-code')"
 else
     echo 'Fastbot 日志或退出码写入失败'
@@ -578,7 +676,11 @@ stop_logcat
 stop_media
 trap - EXIT HUP INT TERM
 if [ "\$events_continuous" -eq 1 ] || logcat -d -b events -v threadtime -T "\$start" am_crash:I am_anr:I '*:S' >> '${runDir}/logcat-events.log'; then
-    sort -u '${runDir}/logcat-events.log' && echo '${marker} LOGCAT_OK'
+    if command -v sort >/dev/null 2>&1; then
+        sort -u '${runDir}/logcat-events.log'
+    else
+        cat '${runDir}/logcat-events.log'
+    fi && echo '${marker} LOGCAT_OK'
 fi
 if [ "\$crash_continuous" -ne 1 ]; then
     logcat -d -b crash -v threadtime -T "\$start" >> '${runDir}/logcat-crash.log' || echo 'crash buffer 取证失败'
@@ -587,8 +689,9 @@ fi
 ${performanceSnapshots ? "snapshot > '${runDir}/performance-after.txt' 2>&1 && echo '${marker} PERF_AFTER'" : ''}
     """
 
+    String androidApi = preflightLines.find { it ==~ /ANDROID_API \d+/ }?.substring('ANDROID_API '.length()) ?: '未知'
     log.sendStepLog(StepType.INFO, 'Fastbot 开始',
-        "场景=${scenario}, 模式=${profile}, 包名=${packageName}, 时长=${minutes}m, throttle=${throttleMs}ms, seed=${seed}\n" +
+        "Android API=${androidApi}, 场景=${scenario}, 模式=${profile}, 包名=${packageName}, 时长=${minutes}m, throttle=${throttleMs}ms, seed=${seed}\n" +
         "复用模型文件=${preflightLines.contains('MODEL_PRESENT') ? '存在' : '未检出'}, " +
         "APK 字符串文件=${preflightLines.contains('STRINGS_PRESENT') ? '存在' : '未检出'}, 产物=${runDir}")
     log.sendStepLog(StepType.INFO, 'Fastbot 运行参数', vmFlags)
@@ -633,7 +736,7 @@ ${performanceSnapshots ? "snapshot > '${runDir}/performance-after.txt' 2>&1 && e
                             def statusLines = []
                             try {
                                 candidate.executeShellCommand(
-                                    "if pidof com.android.commands.monkey >/dev/null; then echo ACTIVE; else echo READY; fi",
+                                    processHelpers + 'if process_running com.android.commands.monkey; then echo ACTIVE; else echo READY; fi',
                                     new FastbotLineReceiver({ statusLines << it }), 5L, TimeUnit.SECONDS)
                                 if (statusLines.contains('READY')) {
                                     restoreDevice = candidate
@@ -659,6 +762,9 @@ ${performanceSnapshots ? "snapshot > '${runDir}/performance-after.txt' 2>&1 && e
 
     if (automationConflict) {
         runErrors << "Android UiAutomation 注册冲突：${automationConflict}"
+    }
+    if (incompatibleRotationApi) {
+        runErrors << '设备上的 monkeyq.jar 仍在调用旧版旋转接口。请更新 Agent 上的 monkeyq.jar 并重新运行 fastbot-init.groovy。'
     }
     if (fastbotInvoked && (exitCode == null || exitCode != 0)) {
         runErrors << (exitCode == null
@@ -761,7 +867,8 @@ ${performanceSnapshots ? "snapshot > '${runDir}/performance-after.txt' 2>&1 && e
         List detail = [issue.header, issue.detail, issue.reason, context] + issue.frames
         if (issue.kind == 'Crash' && issue.pid ==~ /\d+/) {
             try {
-                def crashLines = mediaShell("awk '\$3 == ${issue.pid} {print substr(\$0,1,500)}' logcat-crash.log | tail -80")
+                String crashFilter = "grep -E '^[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+${issue.pid}[[:space:]]' logcat-crash.log"
+                def crashLines = mediaShell(crashFilter).takeRight(80).collect { it.take(500) }
                 if (crashLines) detail.addAll(['Android Crash 日志'] + crashLines)
             } catch (Exception e) {
                 detail << "Android Crash 日志读取失败 ${e.class.simpleName}"
@@ -806,10 +913,14 @@ if ([exploreEntryUri, stressEntryUri].any { it && !(it ==~ /[A-Za-z][A-Za-z0-9+.
     throw new IllegalArgumentException('Fastbot 入口深链必须是形如 scheme://path 的完整 URI，或留空')
 }
 
+String agentMonkeySha256 = agentMonkeyJar.isFile() && agentMonkeyJar.canRead()
+    ? MessageDigest.getInstance('SHA-256').digest(agentMonkeyJar.bytes).encodeHex().toString()
+    : null
 Map settings = [
     packageName: packageName, scenario: scenario, throttleOverrideMs: throttleOverrideMs,
     bugreport: bugreport, performanceSnapshots: performanceSnapshots, requireXPathActions: requireXPathActions,
-    stuckPageSeconds: stuckPageSeconds, exploreEntryUri: exploreEntryUri, stressEntryUri: stressEntryUri
+    stuckPageSeconds: stuckPageSeconds, exploreEntryUri: exploreEntryUri, stressEntryUri: stressEntryUri,
+    agentMonkeySha256: agentMonkeySha256
 ]
 long nextSeed = seed == Long.MAX_VALUE ? 1L : seed + 1L
 List<Map> rounds = profile == 'both'
@@ -818,9 +929,7 @@ List<Map> rounds = profile == 'both'
 def log = androidStepHandler.log
 List<Map> results = []
 List<String> taskFailures = []
-if (profile == 'both') {
-    log.sendStepLog(StepType.INFO, 'Fastbot 轮次计划', rounds.collect { "${it.profile} ${it.minutes} 分钟" }.join('，'))
-}
+log.sendStepLog(StepType.INFO, 'Fastbot 轮次计划', rounds.collect { "${it.profile} ${it.minutes} 分钟" }.join('，'))
 for (Map round : rounds) {
     Map result
     try {

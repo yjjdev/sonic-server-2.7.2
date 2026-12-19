@@ -1,0 +1,119 @@
+diff --git a/monkey/src/main/java/com/android/commands/monkey/events/base/MonkeyRotationEvent.java b/monkey/src/main/java/com/android/commands/monkey/events/base/MonkeyRotationEvent.java
+index ff901d8..cda1577 100755
+--- a/monkey/src/main/java/com/android/commands/monkey/events/base/MonkeyRotationEvent.java
++++ b/monkey/src/main/java/com/android/commands/monkey/events/base/MonkeyRotationEvent.java
+@@ -17,7 +17,7 @@
+ package com.android.commands.monkey.events.base;
+ 
+ import android.app.IActivityManager;
+-import android.os.RemoteException;
++import android.view.Display;
+ import android.view.IWindowManager;
+ 
+ import com.android.commands.monkey.events.MonkeyEvent;
+@@ -27,6 +27,7 @@ import com.android.commands.monkey.utils.Logger;
+  * monkey screen rotation event
+  */
+ public class MonkeyRotationEvent extends MonkeyEvent {
++    private static final String ROTATION_CALLER = "Fastbot";
+ 
+     public final int mRotationDegree;
+     public final boolean mPersist;
+@@ -52,13 +53,41 @@ public class MonkeyRotationEvent extends MonkeyEvent {
+ 
+         // inject rotation event
+         try {
+-            iwm.freezeRotation(mRotationDegree);
++            freezeRotation(iwm);
+             if (!mPersist) {
+-                iwm.thawRotation();
++                thawRotation(iwm);
+             }
+             return MonkeyEvent.INJECT_SUCCESS;
+-        } catch (RemoteException ex) {
++        } catch (ReflectiveOperationException ex) {
++            Logger.errorPrintln("Could not inject rotation: " + (ex.getCause() != null ? ex.getCause() : ex));
+             return MonkeyEvent.INJECT_ERROR_REMOTE_EXCEPTION;
+         }
+     }
++
++    private void freezeRotation(IWindowManager windowManager) throws ReflectiveOperationException {
++        try {
++            IWindowManager.class.getMethod("freezeRotation", int.class, String.class)
++                    .invoke(windowManager, mRotationDegree, ROTATION_CALLER);
++        } catch (NoSuchMethodException e) {
++            try {
++                IWindowManager.class.getMethod("freezeDisplayRotation", int.class, int.class, String.class)
++                        .invoke(windowManager, Display.DEFAULT_DISPLAY, mRotationDegree, ROTATION_CALLER);
++            } catch (NoSuchMethodException noDisplayMethod) {
++                IWindowManager.class.getMethod("freezeRotation", int.class).invoke(windowManager, mRotationDegree);
++            }
++        }
++    }
++
++    private void thawRotation(IWindowManager windowManager) throws ReflectiveOperationException {
++        try {
++            IWindowManager.class.getMethod("thawRotation", String.class).invoke(windowManager, ROTATION_CALLER);
++        } catch (NoSuchMethodException e) {
++            try {
++                IWindowManager.class.getMethod("thawDisplayRotation", int.class, String.class)
++                        .invoke(windowManager, Display.DEFAULT_DISPLAY, ROTATION_CALLER);
++            } catch (NoSuchMethodException noDisplayMethod) {
++                IWindowManager.class.getMethod("thawRotation").invoke(windowManager);
++            }
++        }
++    }
+ }
+diff --git a/monkey/src/main/java/com/android/commands/monkey/framework/APIAdapter.java b/monkey/src/main/java/com/android/commands/monkey/framework/APIAdapter.java
+index aa0e8be..a8a01b4 100755
+--- a/monkey/src/main/java/com/android/commands/monkey/framework/APIAdapter.java
++++ b/monkey/src/main/java/com/android/commands/monkey/framework/APIAdapter.java
+@@ -57,6 +57,17 @@ public class APIAdapter {
+ 
+     private static Method getTasksMethod = null;
+ 
++    private static Method findOptionalMethod(Class<?> clazz, String name, Class<?>... types) {
++        try {
++            Method method = clazz.getMethod(name, types);
++            method.setAccessible(true);
++            return method;
++        } catch (NoSuchMethodException e) {
++            return null;
++        }
++    }
++
++
+     private static Method findMethod(Class<?> clazz, String name, Class<?>... types) {
+         Method method = null;
+         try {
+@@ -173,9 +184,9 @@ public class APIAdapter {
+         if (method == null) {
+             Class<?> clazz = iAm.getClass();
+             String name = "getTasks";
+-            method = findMethod(clazz, name, int.class, int.class);
++            method = findOptionalMethod(clazz, name, int.class);
+             if (method == null) {
+-                method = findMethod(clazz, name, int.class);
++                method = findOptionalMethod(clazz, name, int.class, int.class);
+             }
+             if (method == null) {
+                 Logger.println("Cannot resolve method: " + name);
+@@ -195,14 +206,14 @@ public class APIAdapter {
+     public static void setActivityController(IActivityManager mAm, Object controller) {
+         Class<?> clazz = mAm.getClass();
+         String name = "setActivityController";
+-        Method method = findMethod(clazz, name, android.app.IActivityController.class);
++        Method method = findOptionalMethod(clazz, name, android.app.IActivityController.class, boolean.class);
+         if (method != null) {
+-            invoke(method, mAm, controller);
++            invoke(method, mAm, controller, true);
+             return;
+         }
+-        method = findMethod(clazz, name, android.app.IActivityController.class, boolean.class);
++        method = findOptionalMethod(clazz, name, android.app.IActivityController.class);
+         if (method != null) {
+-            invoke(method, mAm, controller, true);
++            invoke(method, mAm, controller);
+             return;
+         }
+         Logger.println("Cannot resolve method: " + name);

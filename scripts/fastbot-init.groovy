@@ -21,7 +21,8 @@ def selectedApks = variant == 'both' ? apks.values().toList() : [apks[variant]]
 def jars = ['monkeyq.jar', 'fastbot-thirdpart.jar', 'framework.jar'].collect {
     new File(fastbotDir, it)
 }
-(jars + selectedApks).each { file ->
+File xpathActions = new File(fastbotDir, 'max.xpath.actions')
+(jars + selectedApks + [xpathActions]).each { file ->
     if (!file.isFile() || !file.canRead() || file.length() == 0) {
         throw new IllegalArgumentException("Agent 无法读取文件，或文件为空：${file.absolutePath}")
     }
@@ -149,11 +150,15 @@ try {
     }
     run('推送 Fastbot 原生库', adbDevice + ['push'] + libs*.absolutePath + [deviceLibsDir], stdout)
 
-    String remoteStrings = '/sdcard/max.valid.strings'
-    String stagedStrings = remoteStrings + '.' + UUID.randomUUID() + '.tmp'
-    run('推送字符串资源', adbDevice + ['push', validStrings.absolutePath, stagedStrings], stdout)
-    run('启用字符串资源', adbDevice + ['shell', 'mv', '-f', stagedStrings, remoteStrings], stdout)
-    expectedSizes[remoteStrings] = validStrings.length()
+    [
+        '/sdcard/max.valid.strings': validStrings,
+        '/sdcard/max.xpath.actions': xpathActions
+    ].each { String target, File source ->
+        String staged = target + '.' + UUID.randomUUID() + '.tmp'
+        run("推送 ${source.name}", adbDevice + ['push', source.absolutePath, staged], stdout)
+        run("启用 ${source.name}", adbDevice + ['shell', 'mv', '-f', staged, target], stdout)
+        expectedSizes[target] = source.length()
+    }
 
     // 从同一台设备读取每个目标文件的字节数，缺失或大小不符时让步骤失败。
     def sizeCommands = expectedSizes.keySet().collect { path ->
