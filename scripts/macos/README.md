@@ -60,6 +60,8 @@ bash scripts/macos/sonic.sh update-agent
 
 找不到本机 Maven 时，Agent 构建会复用前后端部署用的 Maven Docker 镜像和 `sonic-maven-cache` 卷。即使 Mac 已经有 Maven，也可以用 `SONIC_MAVEN_DOCKER=1 bash scripts/macos/sonic.sh update-agent` 指定 Docker。前后端和 Agent 一起发布时，在上面的前后端部署命令中，紧接在 `deploy --local-web` 后执行这条更新 Agent 的命令。
 
+Agent 构建会下载脚本指定的 [Sonic Agent 上游源码](https://codeload.github.com/SonicCloudOrg/sonic-agent/tar.gz/acae68d4abe2a5cf22db732368912446f2172a9e)，再应用本仓库的补丁。Mac 下载不畅时，可以先在别的机器下载同一份归档，并设置 `SONIC_AGENT_SOURCE_ARCHIVE` 指向 Mac 上的文件。构建会在解压前校验归档。
+
 如果 Agent 通过独立 Git 仓库管理发布包，也可以用 `deploy-all --local-web` 快进该仓库，并在有更新时重启 Agent。
 
 只需要应用 Agent 配置改动或重启现有 JAR 时，在 Mac 的部署账户下运行：
