@@ -227,7 +227,7 @@ build_and_update_agent() (
     trap 'exit 130' INT
     trap 'exit 143' TERM
 
-    bash scripts/agent/build-android16.sh macosx-arm64 "$release_dir"
+    SONIC_AGENT_DIR="$agent_dir" bash scripts/agent/build-android16.sh macosx-arm64 "$release_dir"
     built_plugins=("$release_dir"/plugins/scrcpy-server-v*)
     [[ -s "$release_dir/$agent_jar" && ${#built_plugins[@]} == 1 && -s "${built_plugins[0]}" ]] ||
         fail '构建产物缺少 Agent JAR 或 scrcpy 插件。'

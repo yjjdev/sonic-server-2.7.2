@@ -16,7 +16,15 @@ case "$platform" in
 esac
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+agent_commit=acae68d4abe2a5cf22db732368912446f2172a9e
+installed_agent_dir=${SONIC_AGENT_DIR:-}
 source_archive=${SONIC_AGENT_SOURCE_ARCHIVE:-}
+if [[ -z "$source_archive" && -n "$installed_agent_dir" ]]; then
+    bundled_source="$(dirname -- "$installed_agent_dir")/sonic-agent-upstream-${agent_commit:0:8}.tar.gz"
+    if [[ -f "$bundled_source" ]]; then
+        source_archive="$bundled_source"
+    fi
+fi
 if [[ -n "$source_archive" ]]; then
     source_archive_dir=$(cd -- "$(dirname -- "$source_archive")" && pwd -P)
     source_archive="$source_archive_dir/$(basename -- "$source_archive")"
@@ -38,7 +46,6 @@ trap 'rm -rf -- "$work_dir"' EXIT
 scrcpy_version=5.1
 scrcpy_file="scrcpy-server-v$scrcpy_version"
 scrcpy_sha256=7adb82c9634e015df3b34d7eef44a2a0fde4cd2a5d302a886e438e47f15c1739
-agent_commit=acae68d4abe2a5cf22db732368912446f2172a9e
 agent_archive_sha256=e11b9b5f044aa0552079ba2eb87fc61844090b4bb3c12b40ce0145ae354471db
 download=(curl --fail --progress-bar --show-error --location --connect-timeout 15 --max-time 90 --retry 2)
 
@@ -54,11 +61,20 @@ if [[ -n "$source_archive" ]]; then
     verify_sha256 "$agent_archive_sha256" "$source_archive"
 fi
 
+if [[ -n "${SONIC_SCRCPY_SERVER:-}" ]]; then
+    printf '正在使用指定的本地 scrcpy %s。\n' "$scrcpy_version"
+    cp -- "$SONIC_SCRCPY_SERVER" "$work_dir/$scrcpy_file"
+elif [[ -n "$installed_agent_dir" && -f "$installed_agent_dir/plugins/$scrcpy_file" ]] &&
+    verify_sha256 "$scrcpy_sha256" "$installed_agent_dir/plugins/$scrcpy_file" >/dev/null 2>&1; then
+    printf '正在复用已有的 scrcpy %s。\n' "$scrcpy_version"
+    cp -- "$installed_agent_dir/plugins/$scrcpy_file" "$work_dir/$scrcpy_file"
+else
+    printf '正在下载 scrcpy %s。\n' "$scrcpy_version"
+    "${download[@]}" \
+        "https://github.com/Genymobile/scrcpy/releases/download/v$scrcpy_version/$scrcpy_file" \
+        --output "$work_dir/$scrcpy_file"
+fi
 cd -- "$work_dir"
-printf '正在下载 scrcpy %s。\n' "$scrcpy_version"
-"${download[@]}" \
-    "https://github.com/Genymobile/scrcpy/releases/download/v$scrcpy_version/$scrcpy_file" \
-    --output "$scrcpy_file"
 verify_sha256 "$scrcpy_sha256" "$scrcpy_file"
 
 mkdir agent
