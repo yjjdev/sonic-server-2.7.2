@@ -46,7 +46,7 @@ docker compose -f docker-compose.yml -f docker-compose.local.yml ps
 BASH
 ```
 
-`deploy` 在后台任务未加载时会用现有 JAR 启动 Agent。后台任务已加载时，发布 Web 和 Java 服务无需重启 Agent。前端静态文件由 Nginx 直接读取，无需另跑 `nginx -s reload`。
+`deploy` 在后台任务未加载时会用现有 JAR 启动 Agent。后台任务已加载时，发布 Web 和 Java 服务无需重启 Agent。若网关容器重建而 Web 容器继续运行，部署脚本会重载 Nginx，使它重新解析网关地址。仅更新前端静态文件时，Nginx 会直接读取新的构建产物。
 
 ## 更新或重启 Agent
 
