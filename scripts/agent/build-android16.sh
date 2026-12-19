@@ -60,7 +60,24 @@ mkdir -p app-info-classes agent/src/main/android-resources
 javac --release 8 -cp "$android_jar" -d app-info-classes "$script_dir/android/AppInfo.java"
 java -cp "$d8_jar" com.android.tools.r8.D8 --release --min-api 28 --lib "$android_jar" \
     --output agent/src/main/android-resources/sonic-app-info.jar app-info-classes/org/cloud/sonic/appinfo/AppInfo.class
-mvn --batch-mode --file agent/pom.xml package "-Dplatform=$platform" -Dmaven.test.skip=true
+maven_args=(--batch-mode --file agent/pom.xml package "-Dplatform=$platform" -Dmaven.test.skip=true)
+if [[ ${SONIC_MAVEN_DOCKER:-0} == 1 ]] || ! command -v mvn >/dev/null 2>&1; then
+    if ! command -v docker >/dev/null 2>&1; then
+        printf '找不到 Docker。请启动 Docker Desktop，或在本机安装 Maven。\n' >&2
+        exit 1
+    fi
+    docker_work_dir=$work_dir
+    case "$OSTYPE" in
+        msys*|cygwin*) docker_work_dir=$(cygpath -am "$work_dir") ;;
+    esac
+    MSYS2_ARG_CONV_EXCL='*' docker run --rm \
+        --mount "type=bind,source=$docker_work_dir,target=/workspace" \
+        --mount type=volume,source=sonic-maven-cache,target=/root/.m2 \
+        --workdir /workspace \
+        maven:3-eclipse-temurin-17 mvn "${maven_args[@]}"
+else
+    mvn "${maven_args[@]}"
+fi
 
 agent_jar="$work_dir/agent/target/sonic-agent-$platform.jar"
 mkdir artifact-check
