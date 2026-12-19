@@ -731,6 +731,7 @@ const versionsTS = {
   delMessage: 'Delete this version?',
 };
 const androidRemoteTS = {
+  endRemote: 'End remote session',
   element: {
     windows: {
       single: 'Single Window Mode',

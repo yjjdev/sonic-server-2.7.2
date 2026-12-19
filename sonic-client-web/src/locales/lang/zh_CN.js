@@ -720,6 +720,7 @@ const versionsTS = {
   delMessage: '确定删除该版本吗？',
 };
 const androidRemoteTS = {
+  endRemote: '结束远控',
   element: {
     windows: {
       single: '单窗口模式',

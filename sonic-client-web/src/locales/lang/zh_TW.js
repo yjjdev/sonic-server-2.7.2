@@ -659,6 +659,7 @@ const versionsTS = {
   delMessage: '確定刪除該版本嗎？',
 };
 const androidRemoteTS = {
+  endRemote: '結束遠端控制',
   element: {
     windows: {
       single: '单窗口模式',

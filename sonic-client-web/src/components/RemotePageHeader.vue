@@ -21,12 +21,13 @@ import { useI18n } from 'vue-i18n';
 
 const { t: $t } = useI18n();
 const props = defineProps({
+  backTitle: String,
   ticker: Number,
   idleCount: Number,
   remoteTimeout: Number,
   idleTimeout: Number,
 });
-const emit = defineEmits(['close']);
+const emit = defineEmits(['back']);
 const parseTimeout = (time) => {
   let h = parseInt((time / 60 / 60) % 24);
   h = h < 10 ? `0${h}` : h;
@@ -38,14 +39,11 @@ const parseTimeout = (time) => {
     'common.sec'
   )} `;
 };
-const close = () => {
-  emit('close');
-};
 </script>
 
 <template>
   <div class="remote-header">
-    <el-page-header @back="close">
+    <el-page-header :title="backTitle" @back="emit('back')">
       <template #content>
         <div style="display: flex; align-items: center">
           {{ $t('routes.remoteControl') + ' - ' }}
@@ -79,6 +77,7 @@ const close = () => {
               </div>
             </template>
           </el-popover>
+          <slot name="actions" />
         </div>
       </template>
     </el-page-header>

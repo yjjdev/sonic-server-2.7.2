@@ -1,0 +1,243 @@
+diff --git a/src/main/java/org/cloud/sonic/agent/tests/android/scrcpy/ScrcpyInputSocketThread.java b/src/main/java/org/cloud/sonic/agent/tests/android/scrcpy/ScrcpyInputSocketThread.java
+index 9a52ba4..fd4fa8f 100755
+--- a/src/main/java/org/cloud/sonic/agent/tests/android/scrcpy/ScrcpyInputSocketThread.java
++++ b/src/main/java/org/cloud/sonic/agent/tests/android/scrcpy/ScrcpyInputSocketThread.java
+@@ -87,29 +87,53 @@ public class ScrcpyInputSocketThread extends Thread {
+     private static final int BUFFER_SIZE = 1024 * 1024 * 10;
+     private static final int READ_BUFFER_SIZE = 1024 * 5;
+ 
++    private Socket connectVideoSocket(int port) throws IOException, InterruptedException {
++        InetSocketAddress address = new InetSocketAddress("localhost", port);
++        boolean waitForReadyByte = scrcpyLocalThread.usesModernScrcpy();
++        for (int attempt = 1; ; attempt++) {
++            Socket socket = new Socket();
++            try {
++                socket.connect(address, 500);
++                if (waitForReadyByte) {
++                    // ADB can accept the TCP connection before scrcpy binds its device socket.
++                    socket.setSoTimeout(500);
++                    if (socket.getInputStream().read() != 0) {
++                        throw new IOException("scrcpy video socket did not send its ready byte");
++                    }
++                    socket.setSoTimeout(0);
++                }
++                return socket;
++            } catch (IOException e) {
++                socket.close();
++                if (!waitForReadyByte || !scrcpyLocalThread.isAlive() || attempt == 10) {
++                    throw e;
++                }
++                Thread.sleep(100);
++            }
++        }
++    }
++
+     @Override
+     public void run() {
+         int scrcpyPort = PortTool.getPort();
+         AndroidDeviceBridgeTool.forward(iDevice, scrcpyPort, "scrcpy");
+-        Socket videoSocket = new Socket();
+-        InputStream inputStream = null;
+-        try {
+-            videoSocket.connect(new InetSocketAddress("localhost", scrcpyPort));
+-            inputStream = videoSocket.getInputStream();
+-            if (videoSocket.isConnected()) {
+-                String sizeTotal = AndroidDeviceBridgeTool.getScreenSize(iDevice);
+-                JSONObject size = new JSONObject();
+-                size.put("msg", "size");
+-                size.put("width", sizeTotal.split("x")[0]);
+-                size.put("height", sizeTotal.split("x")[1]);
+-                BytesTool.sendText(session, size.toJSONString());
+-            }
++        try (Socket videoSocket = connectVideoSocket(scrcpyPort);
++             InputStream inputStream = videoSocket.getInputStream()) {
++            String sizeTotal = AndroidDeviceBridgeTool.getScreenSize(iDevice);
++            JSONObject size = new JSONObject();
++            size.put("msg", "size");
++            size.put("width", sizeTotal.split("x")[0]);
++            size.put("height", sizeTotal.split("x")[1]);
++            BytesTool.sendText(session, size.toJSONString());
+             int readLength;
+             int naLuIndex;
+             int bufferLength = 0;
+             byte[] buffer = new byte[BUFFER_SIZE];
+             while (scrcpyLocalThread.isAlive()) {
+                 readLength = inputStream.read(buffer, bufferLength, READ_BUFFER_SIZE);
++                if (readLength == -1) {
++                    break;
++                }
+                 if (readLength > 0) {
+                     bufferLength += readLength;
+                     for (int i = 5; i < bufferLength - 4; i++) {
+@@ -129,34 +153,20 @@ public class ScrcpyInputSocketThread extends Thread {
+                     }
+                 }
+             }
++        } catch (InterruptedException e) {
++            Thread.currentThread().interrupt();
+         } catch (IOException e) {
+-            e.printStackTrace();
++            log.warn("Could not read scrcpy video for {}", iDevice.getSerialNumber(), e);
+         } finally {
+             if (scrcpyLocalThread.isAlive()) {
+                 scrcpyLocalThread.interrupt();
+                 log.info("scrcpy thread closed.");
+             }
+-            if (videoSocket.isConnected()) {
+-                try {
+-                    videoSocket.close();
+-                    log.info("scrcpy video socket closed.");
+-                } catch (IOException e) {
+-                    e.printStackTrace();
+-                }
+-            }
+-            if (inputStream != null) {
+-                try {
+-                    inputStream.close();
+-                    log.info("scrcpy input stream closed.");
+-                } catch (IOException e) {
+-                    e.printStackTrace();
+-                }
++            AndroidDeviceBridgeTool.removeForward(iDevice, scrcpyPort, "scrcpy");
++            if (session != null) {
++                ScreenMap.getMap().remove(session);
+             }
+         }
+-        AndroidDeviceBridgeTool.removeForward(iDevice, scrcpyPort, "scrcpy");
+-        if (session != null) {
+-            ScreenMap.getMap().remove(session);
+-        }
+     }
+ }
+ 
+diff --git a/src/main/java/org/cloud/sonic/agent/tests/android/scrcpy/ScrcpyLocalThread.java b/src/main/java/org/cloud/sonic/agent/tests/android/scrcpy/ScrcpyLocalThread.java
+index 3835925..18f232e 100755
+--- a/src/main/java/org/cloud/sonic/agent/tests/android/scrcpy/ScrcpyLocalThread.java
++++ b/src/main/java/org/cloud/sonic/agent/tests/android/scrcpy/ScrcpyLocalThread.java
+@@ -19,7 +19,7 @@ package org.cloud.sonic.agent.tests.android.scrcpy;
+ 
+ import com.alibaba.fastjson.JSONObject;
+ import com.android.ddmlib.IDevice;
+-import com.android.ddmlib.IShellOutputReceiver;
++import com.android.ddmlib.MultiLineReceiver;
+ import jakarta.websocket.Session;
+ import org.cloud.sonic.agent.tests.android.AndroidTestTaskBootThread;
+ import org.slf4j.Logger;
+@@ -40,8 +40,11 @@ public class ScrcpyLocalThread extends Thread {
+     private final Logger log = LoggerFactory.getLogger(ScrcpyLocalThread.class);
+ 
+     public final static String ANDROID_START_MINICAP_SERVER_PRE = "android-scrcpy-start-scrcpy-server-task-%s-%s-%s";
++    private static final int ANDROID_16_API_LEVEL = 36;
++    private static final String MODERN_SCRCPY_VERSION = "5.1";
+ 
+     private IDevice iDevice;
++    private final boolean usesModernScrcpy;
+ 
+     private int finalC;
+ 
+@@ -55,6 +58,7 @@ public class ScrcpyLocalThread extends Thread {
+ 
+     public ScrcpyLocalThread(IDevice iDevice, int finalC, Session session, AndroidTestTaskBootThread androidTestTaskBootThread) {
+         this.iDevice = iDevice;
++        this.usesModernScrcpy = supportsModernScrcpy(iDevice);
+         this.finalC = finalC;
+         this.session = session;
+         this.udId = iDevice.getSerialNumber();
+@@ -88,47 +92,72 @@ public class ScrcpyLocalThread extends Thread {
+         return isFinish;
+     }
+ 
++    boolean usesModernScrcpy() {
++        return usesModernScrcpy;
++    }
++
++    private static boolean supportsModernScrcpy(IDevice device) {
++        try {
++            return Integer.parseInt(device.getProperty("ro.build.version.sdk")) >= ANDROID_16_API_LEVEL;
++        } catch (NumberFormatException e) {
++            return false;
++        }
++    }
++
+     @Override
+     public void run() {
+-        File scrcpyServerFile = new File("plugins/sonic-android-scrcpy.jar");
++        String serverFileName = usesModernScrcpy
++                ? "scrcpy-server-v" + MODERN_SCRCPY_VERSION
++                : "sonic-android-scrcpy.jar";
++        String remoteServerPath = "/data/local/tmp/" + (usesModernScrcpy ? serverFileName + ".jar" : serverFileName);
++        File scrcpyServerFile = new File("plugins", serverFileName);
+         try {
+-            iDevice.pushFile(scrcpyServerFile.getAbsolutePath(), "/data/local/tmp/sonic-android-scrcpy.jar");
++            iDevice.pushFile(scrcpyServerFile.getAbsolutePath(), remoteServerPath);
+         } catch (Exception e) {
+-            e.printStackTrace();
++            log.error("Could not push {} to {}", scrcpyServerFile, udId, e);
++            reportStartupFailure("scrcpy 服务推送失败，请检查 Agent 的 plugins/" + serverFileName);
++            return;
+         }
+-        AtomicBoolean isRetry = new AtomicBoolean(false);
++        String serverOptions = usesModernScrcpy
++                // Keep the dummy byte for connection setup and send only H.264 after it.
++                ? MODERN_SCRCPY_VERSION + " log_level=info max_fps=60 tunnel_forward=true"
++                    + " audio=false control=false video_codec=h264 raw_stream=true send_dummy_byte=true"
++                : "1.23 log_level=info max_size=0 max_fps=60 tunnel_forward=true send_frame_meta=false"
++                    + " control=false show_touches=false stay_awake=false power_off_on_close=false clipboard_autosync=false";
++        AtomicBoolean deviceReported = new AtomicBoolean(false);
+         try {
+-            iDevice.executeShellCommand("CLASSPATH=/data/local/tmp/sonic-android-scrcpy.jar app_process / com.genymobile.scrcpy.Server 1.23 log_level=info max_size=0 max_fps=60 tunnel_forward=true send_frame_meta=false control=false show_touches=false stay_awake=false power_off_on_close=false clipboard_autosync=false",
+-                    new IShellOutputReceiver() {
++            iDevice.executeShellCommand("CLASSPATH=" + remoteServerPath
++                            + " app_process / com.genymobile.scrcpy.Server " + serverOptions,
++                    new MultiLineReceiver() {
+                         @Override
+-                        public void addOutput(byte[] bytes, int i, int i1) {
+-                            String res = new String(bytes, i, i1);
+-                            log.info(res);
+-                            if (res.contains("Device")) {
+-                                isFinish.release();
+-                                isRetry.set(true);
+-                            } else if (!isRetry.get()) {
+-                                log.info("scrcpy服务启动失败！");
+-                                JSONObject support = new JSONObject();
+-                                support.put("msg", "support");
+-                                support.put("text", "scrcpy服务启动失败！");
+-                                sendText(session, support.toJSONString());
++                        public void processNewLines(String[] lines) {
++                            for (String line : lines) {
++                                log.info(line);
++                                if (line.contains("Device: ") && deviceReported.compareAndSet(false, true)) {
++                                    isFinish.release();
++                                }
+                             }
+                         }
+ 
+-                        @Override
+-                        public void flush() {
+-                        }
+-
+                         @Override
+                         public boolean isCancelled() {
+-                            return false;
++                            return ScrcpyLocalThread.this.isInterrupted();
+                         }
+                     }, 0, TimeUnit.MILLISECONDS);
+         } catch (Exception e) {
+             log.info("{} scrcpy service stopped.", iDevice.getSerialNumber());
+             log.error(e.getMessage());
++        } finally {
++            if (!isInterrupted() && !deviceReported.get()) {
++                reportStartupFailure("scrcpy 服务启动失败，请查看 Agent 日志");
++            }
+         }
+     }
+ 
+-}
+\ No newline at end of file
++    private void reportStartupFailure(String message) {
++        JSONObject support = new JSONObject();
++        support.put("msg", "support");
++        support.put("text", message);
++        sendText(session, support.toJSONString());
++    }
++}

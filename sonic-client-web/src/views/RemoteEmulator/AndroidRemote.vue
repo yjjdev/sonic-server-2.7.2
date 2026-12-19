@@ -90,6 +90,11 @@ const { toClipboard } = useClipboard();
 const route = useRoute();
 const store = useStore();
 const router = useRouter();
+const deviceCenterPath = computed(() =>
+  route.params.projectId
+    ? `/Home/${route.params.projectId}/Devices`
+    : '/Index/Devices'
+);
 const wifiList = ref([]);
 const currentWifi = ref('');
 const isConnectWifi = ref(false);
@@ -105,6 +110,10 @@ const driverLoading = ref(false);
 const remoteAdbLoading = ref(true);
 const appList = ref([]);
 const device = ref({});
+const requiresScrcpy = computed(
+  () =>
+    device.value.isHm !== 1 && Number.parseInt(device.value.version, 10) >= 16
+);
 const agent = ref({});
 const screenUrls = ref([]);
 const uploadUrl = ref('');
@@ -500,6 +509,9 @@ const setImgData = () => {
 };
 const openSocket = (host, port, key, udId) => {
   if ('WebSocket' in window) {
+    if (requiresScrcpy.value) {
+      screenMode.value = 'Scrcpy';
+    }
     //
     websocket = new WebSocket(
       `ws://${host}:${port}/websockets/android/${key}/${udId}/${localStorage.getItem(
@@ -888,7 +900,6 @@ const websocketOnmessage = (message) => {
         message: $t('androidRemoteTS.systemException'),
       });
       close();
-      router.go(-1);
       break;
     }
   }
@@ -1446,7 +1457,9 @@ const changeScreenMode = (type, isInit) => {
     touchWrapper = document.getElementById('scrcpy-video');
   }
   // 储存最后模式
-  window.localStorage.setItem('screenMode', type);
+  if (!requiresScrcpy.value) {
+    window.localStorage.setItem('screenMode', type);
+  }
 };
 const pullPath = ref('');
 const pullLoading = ref(false);
@@ -1623,7 +1636,15 @@ const getWebViewForward = () => {
     })
   );
 };
-const close = () => {
+let sessionClosed = false;
+let tickerTimer;
+let idleTimer;
+const disconnect = () => {
+  sessionClosed = true;
+  clearInterval(tickerTimer);
+  clearInterval(idleTimer);
+  document.removeEventListener('mousedown', markActive);
+  document.removeEventListener('mousemove', markActive);
   if (websocket !== null) {
     websocket.close();
     websocket = null;
@@ -1641,27 +1662,35 @@ const close = () => {
   if (audioPlayer !== null) {
     destroyAudio();
   }
-  window.close();
 };
-onBeforeUnmount(() => {
-  close();
-});
+const close = () => {
+  disconnect();
+  if (window.opener && !window.opener.closed) {
+    window.close();
+    return;
+  }
+  router.replace(deviceCenterPath.value);
+};
+const openDeviceCenter = () => {
+  window.open(router.resolve(deviceCenterPath.value).href, '_blank', 'noopener');
+};
+onBeforeUnmount(disconnect);
 const getDeviceById = (id) => {
   loading.value = true;
   axios.get('/controller/devices', { params: { id } }).then((resp) => {
-    if (resp.code === 2000) {
+    if (resp.code === 2000 && !sessionClosed) {
       device.value = resp.data;
       if (device.value.status !== 'ONLINE') {
         ElMessage.error({
           message: $t('androidRemoteTS.deviceFail'),
         });
-        router.replace('/Index/Devices');
+        router.replace(deviceCenterPath.value);
         return;
       }
       axios
         .get('/controller/agents', { params: { id: device.value.agentId } })
         .then((resp) => {
-          if (resp.code === 2000) {
+          if (resp.code === 2000 && !sessionClosed) {
             agent.value = resp.data;
             openSocket(
               agent.value.host,
@@ -1726,6 +1755,10 @@ const getProjectList = () => {
 };
 let activeTime = 0;
 const idleCount = ref(0);
+const markActive = () => {
+  idleCount.value = 0;
+  activeTime = Date.now();
+};
 onMounted(() => {
   if (store.state.project.id) {
     project.value = store.state.project;
@@ -1736,25 +1769,19 @@ onMounted(() => {
   store.commit('autoChangeCollapse');
   getRemoteTimeout();
   getIdleTimeout();
-  activeTime = new Date().getTime();
-  window.document.onmousedown = (event) => {
-    idleCount.value = 0;
-    activeTime = new Date().getTime();
-  };
-  window.document.onmousemove = (event) => {
-    idleCount.value = 0;
-    activeTime = new Date().getTime();
-  };
-  checkAlive();
+  markActive();
+  document.addEventListener('mousedown', markActive);
+  document.addEventListener('mousemove', markActive);
+  tickerTimer = setInterval(() => {
+    ticker.value += 1;
+  }, 1000);
+  idleTimer = setInterval(checkAlive, 1000);
 });
 const remoteTimeout = ref(0);
 const ticker = ref(0);
 const getRemoteTimeout = () => {
   axios.get('/controller/confList/getRemoteTimeout').then((resp) => {
     remoteTimeout.value = resp.data;
-    setInterval(() => {
-      ticker.value += 1;
-    }, 1000);
   });
 };
 const idleTimeout = ref(0);
@@ -1765,13 +1792,13 @@ const getIdleTimeout = () => {
 };
 
 const checkAlive = () => {
-  setInterval(() => {
-    idleCount.value++;
-    const nowTime = new Date().getTime();
-    if (nowTime - activeTime > idleTimeout.value * 60 * 1000) {
-      close();
-    }
-  }, 1000);
+  idleCount.value++;
+  if (
+    idleTimeout.value > 0 &&
+    Date.now() - activeTime > idleTimeout.value * 60 * 1000
+  ) {
+    close();
+  }
 };
 </script>
 
@@ -1834,12 +1861,25 @@ const checkAlive = () => {
     />
   </el-dialog>
   <remote-page-header
+    :back-title="$t('routes.deviceCenter')"
     :ticker="ticker"
     :idle-count="idleCount"
     :remote-timeout="remoteTimeout"
     :idle-timeout="idleTimeout"
-    @close="close"
-  />
+    @back="openDeviceCenter"
+  >
+    <template #actions>
+      <el-button
+        plain
+        size="mini"
+        type="danger"
+        style="margin-left: 12px"
+        @click="close"
+      >
+        {{ $t('androidRemoteTS.endRemote') }}
+      </el-button>
+    </template>
+  </remote-page-header>
   <div style="padding: 20px">
     <el-row
       :gutter="24"
@@ -2048,7 +2088,10 @@ const checkAlive = () => {
                         @change="changeScreenMode"
                       >
                         <el-radio-button label="Scrcpy"></el-radio-button>
-                        <el-radio-button label="Minicap"></el-radio-button>
+                        <el-radio-button
+                          label="Minicap"
+                          :disabled="requiresScrcpy"
+                        ></el-radio-button>
                       </el-radio-group>
                     </el-dropdown-menu>
                   </template>
