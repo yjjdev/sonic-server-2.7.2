@@ -773,6 +773,8 @@ const androidRemoteTS = {
   getSuccess: '获取成功!',
   getPsSuccess: '获取快照成功!',
   loadIng: '加载应用列表中，请稍后...',
+  openAppSuccess: '已发起启动 {pkg}',
+  openAppFailed: '无法启动 {pkg}：{reason}',
   messageTwo: '已取消自动全局代理，请手动配置代理',
   startUninstall: '开始卸载！请稍后...',
   failErr: '文件格式有误！',

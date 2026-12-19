@@ -109,6 +109,7 @@ const loading = ref(false);
 const driverLoading = ref(false);
 const remoteAdbLoading = ref(true);
 const appList = ref([]);
+const appListPage = ref(1);
 const device = ref({});
 const requiresScrcpy = computed(
   () =>
@@ -277,40 +278,22 @@ const saveEle = () => {
 /**
  * app列表处理
  */
-const appListPageData = ref([]);
-const currAppListPageIndex = ref(0);
-const currAppListPageData = ref([]);
-// 转换分页数组
-const transformPageable = (data) => {
-  const pageSize = 7;
-  const len = data.length;
-  let start = 0;
-  let end = pageSize;
-  // 重置分页数组
-  appListPageData.value = [];
-  while (end <= len) {
-    appListPageData.value.push(data.slice(start, end));
-    start = end;
-    end += pageSize;
-  }
-  if (len % pageSize) {
-    appListPageData.value.push(data.slice(start, len));
-  }
-  currAppListPageData.value = appListPageData.value[currAppListPageIndex.value];
-};
-const changeAppListPage = (pageNum) => {
-  currAppListPageIndex.value = pageNum - 1;
-  currAppListPageData.value = appListPageData.value[currAppListPageIndex.value];
-};
 const filterTableData = computed(() => {
-  const list = appList.value.filter(
+  const query = filterAppText.value.trim().toLowerCase();
+  return appList.value.filter(
     (data) =>
-      !filterAppText.value ||
-      data.appName.toLowerCase().includes(filterAppText.value.toLowerCase()) ||
-      data.packageName.toLowerCase().includes(filterAppText.value.toLowerCase())
+      !query ||
+      data.appName.toLowerCase().includes(query) ||
+      data.packageName.toLowerCase().includes(query)
   );
-  transformPageable(list);
-  return list;
+});
+const appListPageSize = 7;
+const currAppListPageData = computed(() => {
+  const start = (appListPage.value - 1) * appListPageSize;
+  return filterTableData.value.slice(start, start + appListPageSize);
+});
+watch(filterAppText, () => {
+  appListPage.value = 1;
 });
 const fixTouch = () => {
   ElMessage.success({
@@ -622,8 +605,27 @@ const terminalWebsocketOnmessage = (message) => {
       currentWifi.value = JSON.parse(message.data).detail.connectedWifi.SSID;
       break;
     }
+    case 'appListPackages': {
+      const { packages } = JSON.parse(message.data);
+      const known = new Set(appList.value.map((app) => app.packageName));
+      for (const packageName of packages) {
+        if (!known.has(packageName)) {
+          appList.value.push({ packageName, appName: packageName });
+          known.add(packageName);
+        }
+      }
+      break;
+    }
     case 'appListDetail': {
-      appList.value.push(JSON.parse(message.data).detail);
+      const { detail } = JSON.parse(message.data);
+      const index = appList.value.findIndex(
+        (app) => app.packageName === detail.packageName
+      );
+      if (index === -1) {
+        appList.value.push(detail);
+      } else {
+        appList.value[index] = detail;
+      }
       break;
     }
     case 'logcat':
@@ -688,14 +690,14 @@ const screenWebsocketOnmessage = (message) => {
     switch (JSON.parse(message.data).msg) {
       case 'rotation': {
         if (directionStatus.value !== -1) {
-          loading.value = true;
+          loading.value = !__Scrcpy.packetized;
           ElMessage.success({
             message: $t('androidRemoteTS.messageOne'),
           });
         }
         directionStatus.value = JSON.parse(message.data).value; // TODO
         // 旋转需要重置一下jmuxer
-        if (screenMode.value == 'Scrcpy') {
+        if (screenMode.value == 'Scrcpy' && !__Scrcpy.packetized) {
           // 重置播放器
           __Scrcpy.jmuxer && __Scrcpy.jmuxer.reset();
         }
@@ -733,6 +735,15 @@ const screenWebsocketOnmessage = (message) => {
 };
 const websocketOnmessage = (message) => {
   switch (JSON.parse(message.data).msg) {
+    case 'openAppResult': {
+      const { status, pkg, reason } = JSON.parse(message.data);
+      if (status === 'success') {
+        ElMessage.success($t('androidRemoteTS.openAppSuccess', { pkg }));
+      } else {
+        ElMessage.error($t('androidRemoteTS.openAppFailed', { pkg, reason }));
+      }
+      break;
+    }
     case 'perfDetail':
       androidPerfRef.value.setData(JSON.parse(message.data).detail);
       break;
@@ -1291,6 +1302,10 @@ const installCert = () => {
   );
 };
 const openApp = (pkg) => {
+  if (websocket?.readyState !== WebSocket.OPEN) {
+    ElMessage.error($t('androidRemoteTS.deviceFail'));
+    return;
+  }
   websocket.send(
     JSON.stringify({
       type: 'debug',
@@ -1312,15 +1327,22 @@ const killApp = (pkg) => {
   });
 };
 const refreshAppList = () => {
-  appList.value = [];
-  ElMessage.success({
-    message: $t('androidRemoteTS.loadIng'),
-  });
-  terminalWebsocket.send(
-    JSON.stringify({
-      type: 'appList',
-    })
-  );
+  const socket = terminalWebsocket;
+  if (!socket || socket.readyState >= WebSocket.CLOSING) {
+    ElMessage.error($t('androidRemoteTS.deviceFail'));
+    return;
+  }
+  const request = () => {
+    appList.value = [];
+    appListPage.value = 1;
+    ElMessage.success($t('androidRemoteTS.loadIng'));
+    socket.send(JSON.stringify({ type: 'appList' }));
+  };
+  if (socket.readyState === WebSocket.OPEN) {
+    request();
+  } else {
+    socket.addEventListener('open', request, { once: true });
+  }
 };
 const clearProxy = () => {
   ElMessage.success({
@@ -2931,7 +2953,7 @@ const checkAlive = () => {
                       <el-avatar
                         shape="square"
                         :size="40"
-                        :src="'data:image/png;base64,' + scope.row.appIcon"
+                        :src="scope.row.appIcon ? 'data:image/png;base64,' + scope.row.appIcon : undefined"
                       ></el-avatar>
                     </div>
                   </template>
@@ -3009,9 +3031,9 @@ const checkAlive = () => {
               <Pageable
                 :is-page-set="false"
                 :total="filterTableData.length"
-                :current-page="currAppListPageIndex + 1"
-                :page-size="7"
-                @change="changeAppListPage"
+                :current-page="appListPage"
+                :page-size="appListPageSize"
+                @change="appListPage = $event"
               ></Pageable>
             </el-card>
           </el-tab-pane>

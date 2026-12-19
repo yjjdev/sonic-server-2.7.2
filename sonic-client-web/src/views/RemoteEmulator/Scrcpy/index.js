@@ -29,12 +29,15 @@ class Scrcpy {
     this.initial(props);
     // websocket初始化
     this.websocketInit(props);
-    // 监听页面激活状态
-    this.onPageFocus();
   }
 
   cmdFN(cmd) {
     if (cmd.msg == 'size') {
+      if (cmd.packetized && this.packetized) {
+        this.jmuxer?.reset();
+      }
+      this.packetized = cmd.packetized === true;
+      this.lastPacketTime = undefined;
       console.log(`init size: ${cmd.width},${cmd.height}`);
       this.isInit = true;
     }
@@ -54,6 +57,7 @@ class Scrcpy {
         // readFpsFromTrack: true,
         debug: false,
       });
+      window.addEventListener('focus', this.onPageFocus);
     }
   }
 
@@ -70,10 +74,16 @@ class Scrcpy {
           typeof event.data === 'object' &&
           this.excuteMode == 'Scrcpy'
         ) {
-          // console.log('feed!', this.excuteMode);
-          this.jmuxer.feed({
-            video: new Uint8Array(event.data),
-          });
+          const frame = { video: new Uint8Array(event.data) };
+          if (this.packetized) {
+            const now = performance.now();
+            frame.duration = Math.max(
+              16,
+              Math.min(100, now - (this.lastPacketTime ?? now))
+            );
+            this.lastPacketTime = now;
+          }
+          this.jmuxer?.feed(frame);
         } else {
           onmessage && onmessage(event);
         }
@@ -115,16 +125,22 @@ class Scrcpy {
     this.jmuxer && this.jmuxer.destroy();
     // 释放内存
     this.jmuxer = null;
-    window.onfocus = null;
+    this.packetized = false;
+    this.lastPacketTime = undefined;
+    window.removeEventListener('focus', this.onPageFocus);
   }
 
-  onPageFocus() {
+  onPageFocus = () => {
     const videoDom = document.getElementById(this.props?.node || 'player');
-    window.onfocus = function () {
-      // 将当前播放进度更新至当前最新缓冲时间
-      videoDom.currentTime = Math.ceil(videoDom.buffered.end(0));
-    };
-  }
+    if (!videoDom?.buffered.length || videoDom.seeking) {
+      return;
+    }
+    const last = videoDom.buffered.length - 1;
+    const end = videoDom.buffered.end(last);
+    if (end - videoDom.currentTime > 0.5) {
+      videoDom.currentTime = Math.max(videoDom.buffered.start(last), end - 0.1);
+    }
+  };
 }
 
 export default Scrcpy;

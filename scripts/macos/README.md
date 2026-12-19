@@ -10,52 +10,78 @@ Mac 重启后，Docker Desktop 使用已开启的自启设置，Sonic 后台任�
 
 脚本默认使用 `~/Sonic/agent/sonic-agent-v2.7.2-macosx_arm64` 和 `/Library/Java/JavaVirtualMachines/jdk-17.jdk/Contents/Home/bin/java`。路径有差异时，安装前设置 `SONIC_AGENT_DIR` 和 `SONIC_JAVA_BIN`。Android SDK 默认使用 `~/Library/Android/sdk`，自定义 SDK 时可在安装前设置 `ANDROID_HOME`。
 
-## 手动发布代码
+## 发布 Web 和 Java 服务
 
-使用服务器仓库的现有 Compose 配置部署，并启动当前 Agent JAR。
-
-```bash
-git pull --ff-only && bash scripts/macos/sonic.sh deploy
-```
-
-如果 Agent 运行目录里的 Git 当前分支也设置了上游，使用 `deploy-all` 一起更新两个仓库。脚本先获取 Agent 更新，再启动前后端容器。Compose 启动命令完成后，脚本将 Agent 分支快进到上游版本，并在 Agent 有更新时重启它。Agent 直接运行目录里已有的 `sonic-agent-macosx-arm64.jar`，适用于 Git 管理发布包的方式。
-
-```bash
-git pull --ff-only && bash scripts/macos/sonic.sh deploy-all
-```
-
-需要发布修改过的 Web 源码时，为部署命令加上 `--local-web`。脚本会构建 `dist/` 并挂载到 Web 容器。服务器提供 Node.js 和 npm 时会使用本机工具，否则使用 Docker 中的 Node.js 16 构建。首次使用 Docker 构建会拉取 Node 镜像。重启后后台任务会启动已部署的容器，并沿用该挂载。
-
-```bash
-git pull --ff-only && bash scripts/macos/sonic.sh deploy-all --local-web
-```
-
-Java 服务仍由 Compose 中指定的镜像启动。发布 Java 源码改动时，先构建相应服务的镜像并更新 Compose 的镜像标签。
-
-## Android 16 和 17
-
-Android 16（API 36）及以上设备使用 scrcpy 5.1 投屏。稳定性测试使用修正了 Android 旋转接口调用的 Fastbot `monkeyq.jar`。
-
-在仓库根目录构建兼容文件。Agent 需要 JDK 17 和 Maven。Fastbot 需要 JDK 17，以及 `ANDROID_HOME` 指向的 Android SDK Platform 34 和 Build-Tools 34.0.0。
-
-```bash
-release_dir=$(mktemp -d)
-bash scripts/agent/build-android16.sh macosx-arm64 "$release_dir/agent"
-bash scripts/fastbot/build-android16.sh "$release_dir/fastbot"
-```
-
-在运行 Agent 的 Mac 上，将 `sonic-agent-macosx-arm64.jar` 和 `plugins/scrcpy-server-v5.1` 放进现有 Agent 目录的对应位置。保留现有配置和插件，并备份将要替换的 Agent JAR。如果 Agent 有自己的源码改动，请把 [Agent 补丁](../agent/android16.patch) 应用到该源码后构建。
-
-将新版 `monkeyq.jar` 复制到运行 Agent 的 Mac，替换 `fastbotDir` 里的同名文件。默认路径是 `/Users/luozi/Sonic/Fastbot_Android/monkeyq.jar`。继续使用该目录中的 `framework.jar`、`fastbot-thirdpart.jar` 和原生库。
-
-在 Sonic 中选中目标设备，执行一次已有的 Fastbot 初始化用例。如果还没有这个用例，在 Android 用例里添加「自定义脚本」步骤，语言选择 Groovy，粘贴 [fastbot-init.groovy](../fastbot-init.groovy) 的全部内容，然后执行。脚本从 Agent 的 Mac 读取 JAR，推送到手机的 `/sdcard/monkeyq.jar` 并校验文件。日志出现「Fastbot 初始化完成」后，即可运行 [五分钟冒烟脚本](../fastbot-smoke-5min.groovy) 或 [稳定性脚本](../fastbot-run.groovy)。
+只改 Web 源码时，把改动提交并合并到服务器跟踪的分支，再在 Mac 上拉取。运行以下命令会构建 `dist/` 并挂载到 Web 容器。服务器提供 Node.js 和 npm 时使用本机工具，否则用 Docker 中的 Node.js 16 构建。
 
 ```bash
 bash scripts/macos/sonic.sh deploy --local-web
-launchctl kickstart -k "gui/$(id -u)/com.soniccloud.sonic-local"
 ```
 
-在 Android 16 和 17 设备上分别确认投屏首帧、旋转后画面和触控，再运行五分钟冒烟脚本，检查任务正常结束并输出事件数和 Activity 覆盖率。
+前后端一起发布时，在 Mac 上用以下命令从 GitHub 的 `main` 拉取代码，并构建 Compose 使用的 Java 服务镜像。只改 Web 时，可以保留拉取代码、`deploy --local-web` 和检查容器的步骤。
+
+```bash
+bash -e <<'BASH'
+cd "$HOME/Sonic/server/sonic-server-2.7.2"
+git switch main
+git -c core.sshCommand="ssh -o IdentitiesOnly=yes -i $HOME/.ssh/github_mac_ed25519" \
+    pull --ff-only github main
+git log -1 --oneline
+
+docker run --rm \
+    -v "$PWD:/workspace" \
+    -v sonic-maven-cache:/root/.m2 \
+    -w /workspace \
+    maven:3-eclipse-temurin-17 \
+    mvn -Dcurrent.version=2.7.2 -Dmaven.test.skip=true clean package
+
+for service in controller gateway folder eureka; do
+    docker buildx build --load --platform linux/amd64 \
+        -f "sonic-server-${service}/src/main/docker/Dockerfile" \
+        -t "sonicorg/sonic-server-${service}:v2.7.2" .
+done
+
+bash scripts/macos/sonic.sh deploy --local-web
+docker compose -f docker-compose.yml -f docker-compose.local.yml ps
+BASH
+```
+
+`deploy` 在后台任务未加载时会用现有 JAR 启动 Agent。后台任务已加载时，发布 Web 和 Java 服务无需重启 Agent。前端静态文件由 Nginx 直接读取，无需另跑 `nginx -s reload`。
+
+## 更新或重启 Agent
+
+Agent 补丁、应用信息采集器或配套 scrcpy 插件有改动时，先在服务器仓库拉取最新代码，再在仓库根目录运行：
+
+```bash
+bash scripts/macos/sonic.sh update-agent
+```
+
+这条命令在 Apple 芯片 Mac 上构建当前仓库的 Agent 补丁，备份现有 JAR 和同名插件后安装新版，并请求重启。构建需要 JDK 17、Maven，以及包含 Platform 34 和 Build-Tools 34.0.0 的 Android SDK。默认使用 `~/Library/Android/sdk`，也可以设置 `ANDROID_HOME`。如果 Agent 通过独立 Git 仓库管理发布包，也可以用 `deploy-all --local-web` 快进该仓库，并在有更新时重启 Agent。
+
+只需要应用 Agent 配置改动或重启现有 JAR 时，在 Mac 的部署账户下运行：
+
+```bash
+launchctl kickstart -k "gui/$(id -u)/com.soniccloud.sonic-local"
+ps -axo pid,lstart,command | grep '[s]onic-agent-macosx-arm64[.]jar'
+```
+
+重启会中断当前远控和测试会话。若 Java 进程还未出现，等待几秒后再查进程启动时间，或检查 `~/Library/Logs/Sonic/sonic.log`。
+
+## Android 5.1 到 17
+
+Fastbot 脚本的目标范围为 Android 5.1 到 17。Android 16（API 36）及以上设备使用 scrcpy 5.1 投屏。设备接入时开启 USB 调试并授权，等 Sonic 显示在线后可以验证远控。稳定性测试需要为每台新设备执行初始化。
+
+需要更新 Fastbot 时，在仓库根目录用 JDK 17 和同一套 Android SDK 构建：
+
+```bash
+export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
+release_dir=$(mktemp -d)
+bash scripts/fastbot/build-android16.sh "$release_dir"
+```
+
+备份 Mac 上的 `fastbotDir` 中旧的 `monkeyq.jar`，再复制新版进去。默认路径是 `/Users/luozi/Sonic/Fastbot_Android/monkeyq.jar`。继续使用该目录中的 `framework.jar`、`fastbot-thirdpart.jar` 和对应设备 ABI 的原生库。更新 JAR 后，对使用新版的设备重新执行初始化。
+
+在 Sonic 中选中目标设备，用最新的 [fastbot-init.groovy](../fastbot-init.groovy) 更新并执行初始化用例的 Groovy 自定义步骤。脚本从 Agent 的 Mac 推送文件并校验。日志出现「Fastbot 初始化完成」后，确认测试 APK 已安装，且项目参数 `AndroidTestApk` 和包名一致，再直接运行 [稳定性脚本](../fastbot-run.groovy)。
 
 ## Docker 内的 MySQL
 

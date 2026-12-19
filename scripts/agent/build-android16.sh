@@ -16,6 +16,13 @@ case "$platform" in
 esac
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+android_sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-"$HOME/Library/Android/sdk"}}
+android_jar="$android_sdk/platforms/android-34/android.jar"
+d8_jar="$android_sdk/build-tools/34.0.0/lib/d8.jar"
+if [[ ! -f "$android_jar" || ! -f "$d8_jar" ]]; then
+    printf '请安装 Android SDK Platform 34 和 Build-Tools 34.0.0，并设置 ANDROID_HOME。\n' >&2
+    exit 1
+fi
 mkdir -p -- "$2"
 output_dir=$(cd -- "$2" && pwd -P)
 temp_dir=$(cd -- "${TMPDIR:-/tmp}" && pwd -P)
@@ -42,12 +49,28 @@ curl --fail --silent --show-error --location --retry 2 \
     --output agent.tar.gz
 mkdir agent
 tar -xzf agent.tar.gz --strip-components=1 -C agent
+android_websocket=agent/src/main/java/org/cloud/sonic/agent/websockets/AndroidWSServer.java
+tr -d '\r' < "$android_websocket" > android-websocket.java
+mv -- android-websocket.java "$android_websocket"
 git -C agent apply "$script_dir/android16.patch"
 sed 's/<version>SONIC_VERSION<\//<version>2.7.2<\//' agent/pom.xml > pom.xml
 mv -- pom.xml agent/pom.xml
+
+mkdir -p app-info-classes agent/src/main/android-resources
+javac --release 8 -cp "$android_jar" -d app-info-classes "$script_dir/android/AppInfo.java"
+java -cp "$d8_jar" com.android.tools.r8.D8 --release --min-api 28 --lib "$android_jar" \
+    --output agent/src/main/android-resources/sonic-app-info.jar app-info-classes/org/cloud/sonic/appinfo/AppInfo.class
 mvn --batch-mode --file agent/pom.xml package "-Dplatform=$platform" -Dmaven.test.skip=true
 
+agent_jar="$work_dir/agent/target/sonic-agent-$platform.jar"
+mkdir artifact-check
+(
+    cd artifact-check
+    jar xf "$agent_jar" BOOT-INF/classes/sonic-app-info.jar
+    [[ -s BOOT-INF/classes/sonic-app-info.jar ]]
+    cmp BOOT-INF/classes/sonic-app-info.jar ../agent/src/main/android-resources/sonic-app-info.jar
+)
 mkdir -p -- "$output_dir/plugins"
 cp -- "$scrcpy_file" "$output_dir/plugins/"
-cp -- "agent/target/sonic-agent-$platform.jar" "$output_dir/"
+cp -- "$agent_jar" "$output_dir/"
 printf 'Agent JAR 和 scrcpy 插件已写入 %s\n' "$output_dir"
