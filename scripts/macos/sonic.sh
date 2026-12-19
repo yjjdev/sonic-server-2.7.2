@@ -49,6 +49,20 @@ compose() {
     fi
 }
 
+deploy_stack() {
+    local web_before gateway_before web_after gateway_after
+    web_before=$(compose "$@" ps -q sonic-client-web)
+    gateway_before=$(compose "$@" ps -q sonic-server-gateway)
+    compose "$@" up -d
+    if [[ -n "$web_before" ]]; then
+        web_after=$(compose "$@" ps -q sonic-client-web)
+        gateway_after=$(compose "$@" ps -q sonic-server-gateway)
+        if [[ "$web_before" == "$web_after" && "$gateway_before" != "$gateway_after" ]]; then
+            compose "$@" exec -T sonic-client-web nginx -s reload
+        fi
+    fi
+}
+
 build_web() (
     cd -- "$repo_dir/sonic-client-web"
     if command -v npm >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then
@@ -276,11 +290,11 @@ case "${1:-}" in
             --local-web)
                 wait_for_docker
                 build_web
-                compose -f docker-compose.yml -f docker-compose.local.yml up -d
+                deploy_stack -f docker-compose.yml -f docker-compose.local.yml
                 ;;
             '')
                 wait_for_docker
-                compose up -d
+                deploy_stack
                 ;;
             *) fail 'deploy 和 deploy-all 支持 --local-web 参数。' ;;
         esac
