@@ -183,12 +183,85 @@ apply_agent_update() {
     fi
 }
 
+build_and_update_agent() (
+    check_agent
+    [[ $(uname -m) == arm64 ]] || fail '此命令适用于 Apple 芯片 Mac 上的 Agent。'
+    launchctl print "$job" >/dev/null 2>&1 ||
+        fail '请先运行 bash scripts/macos/sonic.sh install 加载 Agent 后台任务。'
+
+    JAVA_HOME=$(cd -- "$(dirname -- "$java_bin")/.." && pwd -P)
+    export JAVA_HOME
+    export PATH="$JAVA_HOME/bin:$PATH"
+
+    local temp_dir release_dir backup_dir installed_plugin
+    local installed_jar="$agent_dir/$agent_jar"
+    local lock_dir="$agent_dir/.update-agent.lock"
+    local locked=false replacing=false had_plugin=false
+    local -a built_plugins
+    temp_dir=$(cd -- "${TMPDIR:-/tmp}" && pwd -P)
+    release_dir=$(mktemp -d "$temp_dir/sonic-agent-release.XXXXXXXX")
+    [[ "$release_dir" == "$temp_dir"/sonic-agent-release.* ]]
+
+    finish_update() {
+        local status=$?
+        set +e
+        if [[ "$replacing" == true ]]; then
+            printf 'Agent 更新失败，正在恢复备份 %s\n' "$backup_dir" >&2
+            cp -p -- "$backup_dir/$agent_jar" "$backup_dir/staged-agent.jar" &&
+                mv -f -- "$backup_dir/staged-agent.jar" "$installed_jar"
+            if [[ "$had_plugin" == true ]]; then
+                cp -p -- "$backup_dir/${installed_plugin##*/}" "$backup_dir/staged-plugin" &&
+                    mv -f -- "$backup_dir/staged-plugin" "$installed_plugin"
+            else
+                rm -f -- "$installed_plugin"
+            fi
+            launchctl kickstart -k "$job"
+        fi
+        if [[ "$locked" == true ]]; then
+            rmdir -- "$lock_dir"
+        fi
+        rm -rf -- "$release_dir"
+        exit "$status"
+    }
+    trap finish_update EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+
+    bash scripts/agent/build-android16.sh macosx-arm64 "$release_dir"
+    built_plugins=("$release_dir"/plugins/scrcpy-server-v*)
+    [[ -s "$release_dir/$agent_jar" && ${#built_plugins[@]} == 1 && -s "${built_plugins[0]}" ]] ||
+        fail '构建产物缺少 Agent JAR 或 scrcpy 插件。'
+    installed_plugin="$agent_dir/plugins/${built_plugins[0]##*/}"
+
+    mkdir -- "$lock_dir" || fail '已有 Agent 更新正在安装。'
+    locked=true
+    mkdir -p -- "$agent_dir/plugins"
+    backup_dir=$(mktemp -d "$agent_dir/.backup-agent.XXXXXXXX")
+    cp -p -- "$installed_jar" "$backup_dir/"
+    if [[ -e "$installed_plugin" ]]; then
+        cp -p -- "$installed_plugin" "$backup_dir/"
+        had_plugin=true
+    fi
+    cp -p -- "$release_dir/$agent_jar" "$backup_dir/staged-agent.jar"
+    cp -p -- "${built_plugins[0]}" "$backup_dir/staged-plugin"
+
+    replacing=true
+    mv -f -- "$backup_dir/staged-plugin" "$installed_plugin"
+    mv -f -- "$backup_dir/staged-agent.jar" "$installed_jar"
+    launchctl kickstart -k "$job"
+    replacing=false
+    printf 'Agent 已安装并请求重启。备份在 %s\n' "$backup_dir"
+)
+
 cd -- "$repo_dir"
 [[ $(uname -s) == Darwin ]] || fail '请在部署 Sonic Agent 的 Mac 上运行此脚本。'
 
 case "${1:-}" in
     install)
         install_job
+        ;;
+    update-agent)
+        build_and_update_agent
         ;;
     deploy|deploy-all)
         check_agent
@@ -226,5 +299,5 @@ case "${1:-}" in
     run)
         run_job
         ;;
-    *) fail '请为 bash scripts/macos/sonic.sh 指定 install、deploy、deploy-all 或 status。' ;;
+    *) fail '请为 bash scripts/macos/sonic.sh 指定 install、deploy、deploy-all、update-agent 或 status。' ;;
 esac

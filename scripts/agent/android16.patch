@@ -1,11 +1,293 @@
+diff --git a/pom.xml b/pom.xml
+--- a/pom.xml
++++ b/pom.xml
+@@ -161,6 +161,10 @@
+                 <directory>src/main/resources</directory>
+                 <filtering>true</filtering>
+             </resource>
++            <resource>
++                <directory>src/main/android-resources</directory>
++                <filtering>false</filtering>
++            </resource>
+         </resources>
+         <finalName>${project.artifactId}-${platform}</finalName>
+         <plugins>
+diff --git a/src/main/java/org/cloud/sonic/agent/bridge/android/AndroidDeviceBridgeTool.java b/src/main/java/org/cloud/sonic/agent/bridge/android/AndroidDeviceBridgeTool.java
+index 79f1373..e0a4579
+--- a/src/main/java/org/cloud/sonic/agent/bridge/android/AndroidDeviceBridgeTool.java
++++ b/src/main/java/org/cloud/sonic/agent/bridge/android/AndroidDeviceBridgeTool.java
+@@ -420,6 +420,71 @@ public class AndroidDeviceBridgeTool implements ApplicationListener<ContextRefre
+         return executeCommand(iDevice, String.format("monkey -p %s -c android.intent.category.LAUNCHER 1", bundleId));
+     }
+
++    private static final Pattern PACKAGE_NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*");
++    private static final Pattern ACTIVITY_NAME = Pattern.compile("\\.?[A-Za-z_$][A-Za-z0-9_.$]*");
++    private static final String LAUNCHER_INTENT = "-a android.intent.action.MAIN -c android.intent.category.LAUNCHER";
++    private static final String LAUNCHER_QUERY =
++            "cmd package query-activities --components --user current " + LAUNCHER_INTENT;
++
++    public static void openLauncherApp(IDevice device, String packageName) {
++        if (packageName == null || !PACKAGE_NAME.matcher(packageName).matches()) {
++            throw new IllegalArgumentException("Invalid package name");
++        }
++        String component = executeCommand(device, LAUNCHER_QUERY + " -p " + packageName)
++                .lines()
++                .map(String::trim)
++                .filter(line -> line.startsWith(packageName + "/")
++                        && ACTIVITY_NAME.matcher(line.substring(packageName.length() + 1)).matches())
++                .findFirst()
++                .orElse(null);
++        String target = component == null ? "-p " + packageName : "-n '" + component + "'";
++        CollectingOutputReceiver output = new CollectingOutputReceiver();
++        try {
++            device.executeShellCommand("am start --user current " + LAUNCHER_INTENT + " " + target,
++                    output, 12, TimeUnit.SECONDS);
++        } catch (Exception e) {
++            throw new IllegalStateException("Android did not confirm the launch", e);
++        }
++        String result = output.getOutput();
++        boolean accepted = result.lines().anyMatch(line -> line.startsWith("Starting: Intent"));
++        boolean failed = result.lines().map(String::trim).anyMatch(line -> line.startsWith("Error")
++                || line.startsWith("Exception") || line.startsWith("java.lang.SecurityException"));
++        if (!accepted || failed) {
++            throw new IllegalStateException(result.isBlank() ? "Android did not confirm the launch" : result.trim());
++        }
++    }
++
++    public static int getApiLevel(IDevice device) {
++        try {
++            return Integer.parseInt(device.getProperty("ro.build.version.sdk"));
++        } catch (NumberFormatException e) {
++            return -1;
++        }
++    }
++
++    public static Set<String> listAppPackages(IDevice device) {
++        String activities = executeCommand(device, LAUNCHER_QUERY);
++        Set<String> packages = new LinkedHashSet<>();
++        for (String line : activities.split("\\R")) {
++            int separator = line.indexOf('/');
++            if (separator > 0) {
++                String packageName = line.substring(0, separator).trim();
++                if (PACKAGE_NAME.matcher(packageName).matches()) {
++                    packages.add(packageName);
++                }
++            }
++        }
++        String userId = executeCommand(device, "am get-current-user").trim();
++        String user = userId.matches("[0-9]+") ? " --user " + userId : "";
++        executeCommand(device, "pm list packages -3" + user).lines()
++                .map(String::trim)
++                .filter(line -> line.startsWith("package:"))
++                .map(line -> line.substring("package:".length()))
++                .filter(name -> PACKAGE_NAME.matcher(name).matches())
++                .forEach(packages::add);
++        return packages;
++    }
++
+     /**
+      * @param iDevice
+      * @param key
+diff --git a/src/main/java/org/cloud/sonic/agent/bridge/android/AndroidDeviceLocalStatus.java b/src/main/java/org/cloud/sonic/agent/bridge/android/AndroidDeviceLocalStatus.java
+index aae1168..fd02108
+--- a/src/main/java/org/cloud/sonic/agent/bridge/android/AndroidDeviceLocalStatus.java
++++ b/src/main/java/org/cloud/sonic/agent/bridge/android/AndroidDeviceLocalStatus.java
+@@ -18,6 +18,7 @@
+ package org.cloud.sonic.agent.bridge.android;
+
+ import com.alibaba.fastjson.JSONObject;
++import com.android.ddmlib.IDevice;
+ import org.cloud.sonic.agent.common.interfaces.DeviceStatus;
+ import org.cloud.sonic.agent.common.maps.AndroidDeviceManagerMap;
+ import org.cloud.sonic.agent.transport.TransportWorker;
+@@ -45,6 +46,22 @@ public class AndroidDeviceLocalStatus {
+         TransportWorker.send(deviceDetail);
+     }
+
++    public static synchronized void reportDevice(IDevice device, JSONObject detail, boolean disconnected) {
++        String udId = device.getSerialNumber();
++        IDevice.DeviceState adbState = device.getState();
++        String status = adbState == null ? null : adbState.toString();
++        if (disconnected) {
++            status = DeviceStatus.OFFLINE;
++        } else if (adbState == IDevice.DeviceState.ONLINE) {
++            // An ADB property refresh is not the end of a debug or test session.
++            status = AndroidDeviceManagerMap.getStatusMap().getOrDefault(udId, status);
++        }
++        detail.put("msg", "deviceDetail");
++        detail.put("udId", udId);
++        detail.put("status", status);
++        TransportWorker.send(detail);
++    }
++
+     /**
+      * @param udId
+      * @return void
+@@ -52,16 +69,12 @@ public class AndroidDeviceLocalStatus {
+      * @des 开始测试
+      * @date 2021/8/16 20:57
+      */
+-    public static boolean startTest(String udId) {
+-        synchronized (AndroidDeviceLocalStatus.class) {
+-            if (AndroidDeviceManagerMap.getStatusMap().get(udId) == null) {
+-                send(udId, DeviceStatus.TESTING);
+-                AndroidDeviceManagerMap.getStatusMap().put(udId, DeviceStatus.TESTING);
+-                return true;
+-            } else {
+-                return false;
+-            }
++    public static synchronized boolean startTest(String udId) {
++        if (AndroidDeviceManagerMap.getStatusMap().putIfAbsent(udId, DeviceStatus.TESTING) != null) {
++            return false;
+         }
++        send(udId, DeviceStatus.TESTING);
++        return true;
+     }
+
+     /**
+@@ -71,9 +84,9 @@ public class AndroidDeviceLocalStatus {
+      * @des 开始调试
+      * @date 2021/8/16 20:57
+      */
+-    public static void startDebug(String udId) {
+-        send(udId, DeviceStatus.DEBUGGING);
++    public static synchronized void startDebug(String udId) {
+         AndroidDeviceManagerMap.getStatusMap().put(udId, DeviceStatus.DEBUGGING);
++        send(udId, DeviceStatus.DEBUGGING);
+     }
+
+     /**
+@@ -83,15 +96,8 @@ public class AndroidDeviceLocalStatus {
+      * @des 使用完毕
+      * @date 2021/8/16 19:47
+      */
+-    public static void finish(String udId) {
+-        if (AndroidDeviceBridgeTool.getIDeviceByUdId(udId) != null
+-                && AndroidDeviceManagerMap.getStatusMap().get(udId) != null) {
+-            if (AndroidDeviceManagerMap.getStatusMap().get(udId).equals(DeviceStatus.DEBUGGING)
+-                    || AndroidDeviceManagerMap.getStatusMap().get(udId).equals(DeviceStatus.TESTING)) {
+-                send(udId, DeviceStatus.ONLINE);
+-            }
+-        }
+-        AndroidDeviceManagerMap.getStatusMap().remove(udId);
++    public static synchronized void finish(String udId) {
++        finish(udId, DeviceStatus.ONLINE);
+     }
+
+     /**
+@@ -101,14 +107,15 @@ public class AndroidDeviceLocalStatus {
+      * @des 使用完毕异常
+      * @date 2021/8/16 19:47
+      */
+-    public static void finishError(String udId) {
+-        if (AndroidDeviceBridgeTool.getIDeviceByUdId(udId) != null
+-                && AndroidDeviceManagerMap.getStatusMap().get(udId) != null) {
+-            if (AndroidDeviceManagerMap.getStatusMap().get(udId).equals(DeviceStatus.DEBUGGING)
+-                    || AndroidDeviceManagerMap.getStatusMap().get(udId).equals(DeviceStatus.TESTING)) {
+-                send(udId, DeviceStatus.ERROR);
+-            }
++    public static synchronized void finishError(String udId) {
++        finish(udId, DeviceStatus.ERROR);
++    }
++
++    private static void finish(String udId, String status) {
++        String previous = AndroidDeviceManagerMap.getStatusMap().remove(udId);
++        if ((DeviceStatus.DEBUGGING.equals(previous) || DeviceStatus.TESTING.equals(previous))
++                && AndroidDeviceBridgeTool.getIDeviceByUdId(udId) != null) {
++            send(udId, status);
+         }
+-        AndroidDeviceManagerMap.getStatusMap().remove(udId);
+     }
+ }
+diff --git a/src/main/java/org/cloud/sonic/agent/bridge/android/AndroidDeviceStatusListener.java b/src/main/java/org/cloud/sonic/agent/bridge/android/AndroidDeviceStatusListener.java
+index 9bc9445..4ebbb01
+--- a/src/main/java/org/cloud/sonic/agent/bridge/android/AndroidDeviceStatusListener.java
++++ b/src/main/java/org/cloud/sonic/agent/bridge/android/AndroidDeviceStatusListener.java
+@@ -22,9 +22,7 @@ import com.android.ddmlib.AndroidDebugBridge;
+ import com.android.ddmlib.IDevice;
+ import org.cloud.sonic.agent.common.interfaces.IsHMStatus;
+ import org.cloud.sonic.agent.common.interfaces.PlatformType;
+-import org.cloud.sonic.agent.common.maps.AndroidDeviceManagerMap;
+ import org.cloud.sonic.agent.common.maps.DevicesBatteryMap;
+-import org.cloud.sonic.agent.transport.TransportWorker;
+ import org.slf4j.Logger;
+ import org.slf4j.LoggerFactory;
+ import org.springframework.stereotype.Component;
+@@ -45,13 +43,10 @@ public class AndroidDeviceStatusListener implements AndroidDebugBridge.IDeviceCh
+      * @des 发送设备状态
+      * @date 2021/8/16 19:58
+      */
+-    private void send(IDevice device) {
++    private void send(IDevice device, boolean disconnected) {
+         JSONObject deviceDetail = new JSONObject();
+-        deviceDetail.put("msg", "deviceDetail");
+-        deviceDetail.put("udId", device.getSerialNumber());
+         deviceDetail.put("name", device.getProperty("ro.product.name"));
+         deviceDetail.put("model", device.getProperty(IDevice.PROP_DEVICE_MODEL));
+-        deviceDetail.put("status", device.getState() == null ? null : device.getState().toString());
+         deviceDetail.put("platform", PlatformType.ANDROID);
+         if (device.getProperty("ro.config.ringtone") != null && device.getProperty("ro.config.ringtone").contains("Harmony")) {
+             deviceDetail.put("version", device.getProperty("hw_sc.build.platform.version"));
+@@ -64,23 +59,21 @@ public class AndroidDeviceStatusListener implements AndroidDebugBridge.IDeviceCh
+         deviceDetail.put("size", AndroidDeviceBridgeTool.getScreenSize(device));
+         deviceDetail.put("cpu", device.getProperty(IDevice.PROP_DEVICE_CPU_ABI));
+         deviceDetail.put("manufacturer", device.getProperty(IDevice.PROP_DEVICE_MANUFACTURER));
+-        TransportWorker.send(deviceDetail);
++        AndroidDeviceLocalStatus.reportDevice(device, deviceDetail, disconnected);
+     }
+
+     @Override
+     public void deviceConnected(IDevice device) {
+         logger.info("Android device: " + device.getSerialNumber() + " ONLINE！");
+-        AndroidDeviceManagerMap.getStatusMap().remove(device.getSerialNumber());
+         DevicesBatteryMap.getTempMap().remove(device.getSerialNumber());
+-        send(device);
++        send(device, false);
+     }
+
+     @Override
+     public void deviceDisconnected(IDevice device) {
+         logger.info("Android device: " + device.getSerialNumber() + " OFFLINE！");
+-        AndroidDeviceManagerMap.getStatusMap().remove(device.getSerialNumber());
+         DevicesBatteryMap.getTempMap().remove(device.getSerialNumber());
+-        send(device);
++        AndroidDeviceLocalStatus.reportDevice(device, new JSONObject(), true);
+     }
+
+     @Override
+@@ -89,6 +82,6 @@ public class AndroidDeviceStatusListener implements AndroidDebugBridge.IDeviceCh
+         if (state == IDevice.DeviceState.OFFLINE) {
+             return;
+         }
+-        send(device);
++        send(device, false);
+     }
+ }
 diff --git a/src/main/java/org/cloud/sonic/agent/tests/android/scrcpy/ScrcpyInputSocketThread.java b/src/main/java/org/cloud/sonic/agent/tests/android/scrcpy/ScrcpyInputSocketThread.java
-index 9a52ba4..fd4fa8f 100755
+index 9a52ba4..e2fd1d9
 --- a/src/main/java/org/cloud/sonic/agent/tests/android/scrcpy/ScrcpyInputSocketThread.java
 +++ b/src/main/java/org/cloud/sonic/agent/tests/android/scrcpy/ScrcpyInputSocketThread.java
-@@ -87,29 +87,53 @@ public class ScrcpyInputSocketThread extends Thread {
+@@ -28,6 +28,9 @@ import org.cloud.sonic.agent.tools.PortTool;
+ import org.slf4j.Logger;
+ import org.slf4j.LoggerFactory;
+
++import java.io.BufferedInputStream;
++import java.io.DataInputStream;
++import java.io.EOFException;
+ import java.io.IOException;
+ import java.io.InputStream;
+ import java.net.InetSocketAddress;
+@@ -86,30 +89,60 @@ public class ScrcpyInputSocketThread extends Thread {
+
      private static final int BUFFER_SIZE = 1024 * 1024 * 10;
      private static final int READ_BUFFER_SIZE = 1024 * 5;
- 
++    private static final int H264_CODEC = 0x68323634;
++    private static final long SESSION_PACKET = 1L << 63;
++    private static final long CONFIG_PACKET = 1L << 62;
++    private static final long KEY_FRAME = 1L << 61;
++    // JMuxer uses the next Annex B start code to detect the end of the last NAL unit.
++    private static final byte[] ACCESS_UNIT_DELIMITER = {0, 0, 0, 1, 9, (byte) 0xf0};
++
 +    private Socket connectVideoSocket(int port) throws IOException, InterruptedException {
 +        InetSocketAddress address = new InetSocketAddress("localhost", port);
 +        boolean waitForReadyByte = scrcpyLocalThread.usesModernScrcpy();
@@ -31,7 +313,7 @@ index 9a52ba4..fd4fa8f 100755
 +            }
 +        }
 +    }
-+
+
      @Override
      public void run() {
          int scrcpyPort = PortTool.getPort();
@@ -48,15 +330,14 @@ index 9a52ba4..fd4fa8f 100755
 -                size.put("width", sizeTotal.split("x")[0]);
 -                size.put("height", sizeTotal.split("x")[1]);
 -                BytesTool.sendText(session, size.toJSONString());
--            }
 +        try (Socket videoSocket = connectVideoSocket(scrcpyPort);
 +             InputStream inputStream = videoSocket.getInputStream()) {
-+            String sizeTotal = AndroidDeviceBridgeTool.getScreenSize(iDevice);
-+            JSONObject size = new JSONObject();
-+            size.put("msg", "size");
-+            size.put("width", sizeTotal.split("x")[0]);
-+            size.put("height", sizeTotal.split("x")[1]);
-+            BytesTool.sendText(session, size.toJSONString());
++            String[] size = AndroidDeviceBridgeTool.getScreenSize(iDevice).split("x");
++            if (scrcpyLocalThread.usesModernScrcpy()) {
++                readVideoPackets(inputStream, size);
++                return;
+             }
++            sendSize(size, false);
              int readLength;
              int naLuIndex;
              int bufferLength = 0;
@@ -69,7 +350,7 @@ index 9a52ba4..fd4fa8f 100755
                  if (readLength > 0) {
                      bufferLength += readLength;
                      for (int i = 5; i < bufferLength - 4; i++) {
-@@ -129,34 +153,20 @@ public class ScrcpyInputSocketThread extends Thread {
+@@ -129,34 +162,65 @@ public class ScrcpyInputSocketThread extends Thread {
                      }
                  }
              }
@@ -100,63 +381,101 @@ index 9a52ba4..fd4fa8f 100755
 -                }
 +            AndroidDeviceBridgeTool.removeForward(iDevice, scrcpyPort, "scrcpy");
 +            if (session != null) {
-+                ScreenMap.getMap().remove(session);
++                ScreenMap.getMap().remove(session, scrcpyLocalThread);
              }
          }
 -        AndroidDeviceBridgeTool.removeForward(iDevice, scrcpyPort, "scrcpy");
 -        if (session != null) {
 -            ScreenMap.getMap().remove(session);
--        }
++    }
++
++    private void readVideoPackets(InputStream source, String[] size) throws IOException {
++        DataInputStream stream = new DataInputStream(new BufferedInputStream(source));
++        if (stream.readInt() != H264_CODEC) {
++            throw new IOException("scrcpy did not open an H.264 stream");
++        }
++        byte[] config = null;
++        while (scrcpyLocalThread.isAlive() && (session == null || session.isOpen())) {
++            long flags;
++            try {
++                flags = stream.readLong();
++            } catch (EOFException e) {
++                return;
++            }
++            int length = stream.readInt();
++            if ((flags & SESSION_PACKET) != 0) {
++                // The session header carries dimensions instead of a payload length.
++                config = null;
++                sendSize(size, true);
++                continue;
++            }
++            if (length <= 0 || length > BUFFER_SIZE) {
++                throw new IOException("Invalid scrcpy packet length: " + length);
++            }
++            byte[] packet = new byte[length];
++            stream.readFully(packet);
++            if ((flags & CONFIG_PACKET) != 0) {
++                config = packet;
++                continue;
++            }
++            if (config != null && (flags & KEY_FRAME) != 0) {
++                packet = BytesTool.addBytes(config, packet);
++            }
++            BytesTool.sendByte(session, BytesTool.addBytes(packet, ACCESS_UNIT_DELIMITER));
+         }
      }
++
++    private void sendSize(String[] dimensions, boolean packetized) {
++        JSONObject size = new JSONObject();
++        size.put("msg", "size");
++        size.put("width", dimensions[0]);
++        size.put("height", dimensions[1]);
++        size.put("packetized", packetized);
++        BytesTool.sendText(session, size.toJSONString());
++    }
  }
- 
+
 diff --git a/src/main/java/org/cloud/sonic/agent/tests/android/scrcpy/ScrcpyLocalThread.java b/src/main/java/org/cloud/sonic/agent/tests/android/scrcpy/ScrcpyLocalThread.java
-index 3835925..18f232e 100755
+index 3835925..5f28df9
 --- a/src/main/java/org/cloud/sonic/agent/tests/android/scrcpy/ScrcpyLocalThread.java
 +++ b/src/main/java/org/cloud/sonic/agent/tests/android/scrcpy/ScrcpyLocalThread.java
-@@ -19,7 +19,7 @@ package org.cloud.sonic.agent.tests.android.scrcpy;
- 
+@@ -19,8 +19,9 @@ package org.cloud.sonic.agent.tests.android.scrcpy;
+
  import com.alibaba.fastjson.JSONObject;
  import com.android.ddmlib.IDevice;
 -import com.android.ddmlib.IShellOutputReceiver;
 +import com.android.ddmlib.MultiLineReceiver;
  import jakarta.websocket.Session;
++import org.cloud.sonic.agent.bridge.android.AndroidDeviceBridgeTool;
  import org.cloud.sonic.agent.tests.android.AndroidTestTaskBootThread;
  import org.slf4j.Logger;
-@@ -40,8 +40,11 @@ public class ScrcpyLocalThread extends Thread {
+ import org.slf4j.LoggerFactory;
+@@ -40,8 +41,11 @@ public class ScrcpyLocalThread extends Thread {
      private final Logger log = LoggerFactory.getLogger(ScrcpyLocalThread.class);
- 
+
      public final static String ANDROID_START_MINICAP_SERVER_PRE = "android-scrcpy-start-scrcpy-server-task-%s-%s-%s";
 +    private static final int ANDROID_16_API_LEVEL = 36;
 +    private static final String MODERN_SCRCPY_VERSION = "5.1";
- 
+
      private IDevice iDevice;
 +    private final boolean usesModernScrcpy;
- 
+
      private int finalC;
- 
-@@ -55,6 +58,7 @@ public class ScrcpyLocalThread extends Thread {
- 
+
+@@ -55,6 +59,7 @@ public class ScrcpyLocalThread extends Thread {
+
      public ScrcpyLocalThread(IDevice iDevice, int finalC, Session session, AndroidTestTaskBootThread androidTestTaskBootThread) {
          this.iDevice = iDevice;
-+        this.usesModernScrcpy = supportsModernScrcpy(iDevice);
++        this.usesModernScrcpy = AndroidDeviceBridgeTool.getApiLevel(iDevice) >= ANDROID_16_API_LEVEL;
          this.finalC = finalC;
          this.session = session;
          this.udId = iDevice.getSerialNumber();
-@@ -88,47 +92,72 @@ public class ScrcpyLocalThread extends Thread {
+@@ -88,47 +93,63 @@ public class ScrcpyLocalThread extends Thread {
          return isFinish;
      }
- 
-+    boolean usesModernScrcpy() {
+
++    public boolean usesModernScrcpy() {
 +        return usesModernScrcpy;
-+    }
-+
-+    private static boolean supportsModernScrcpy(IDevice device) {
-+        try {
-+            return Integer.parseInt(device.getProperty("ro.build.version.sdk")) >= ANDROID_16_API_LEVEL;
-+        } catch (NumberFormatException e) {
-+            return false;
-+        }
 +    }
 +
      @Override
@@ -178,9 +497,8 @@ index 3835925..18f232e 100755
          }
 -        AtomicBoolean isRetry = new AtomicBoolean(false);
 +        String serverOptions = usesModernScrcpy
-+                // Keep the dummy byte for connection setup and send only H.264 after it.
 +                ? MODERN_SCRCPY_VERSION + " log_level=info max_fps=60 tunnel_forward=true"
-+                    + " audio=false control=false video_codec=h264 raw_stream=true send_dummy_byte=true"
++                    + " audio=false control=false video_codec=h264 send_device_meta=false"
 +                : "1.23 log_level=info max_size=0 max_fps=60 tunnel_forward=true send_frame_meta=false"
 +                    + " control=false show_touches=false stay_awake=false power_off_on_close=false clipboard_autosync=false";
 +        AtomicBoolean deviceReported = new AtomicBoolean(false);
@@ -211,7 +529,7 @@ index 3835925..18f232e 100755
 +                                }
                              }
                          }
- 
+
 -                        @Override
 -                        public void flush() {
 -                        }
@@ -231,7 +549,7 @@ index 3835925..18f232e 100755
 +            }
          }
      }
- 
+
 -}
 \ No newline at end of file
 +    private void reportStartupFailure(String message) {
@@ -241,3 +559,466 @@ index 3835925..18f232e 100755
 +        sendText(session, support.toJSONString());
 +    }
 +}
+diff --git a/src/main/java/org/cloud/sonic/agent/tests/android/scrcpy/ScrcpyServerUtil.java b/src/main/java/org/cloud/sonic/agent/tests/android/scrcpy/ScrcpyServerUtil.java
+index aa6651c..511a0cf
+--- a/src/main/java/org/cloud/sonic/agent/tests/android/scrcpy/ScrcpyServerUtil.java
++++ b/src/main/java/org/cloud/sonic/agent/tests/android/scrcpy/ScrcpyServerUtil.java
+@@ -21,6 +21,7 @@ import com.android.ddmlib.IDevice;
+ import jakarta.websocket.Session;
+ import org.cloud.sonic.agent.bridge.android.AndroidDeviceBridgeTool;
+ import org.cloud.sonic.agent.tests.TaskManager;
++import org.cloud.sonic.agent.common.maps.ScreenMap;
+ import org.cloud.sonic.agent.tests.android.AndroidTestTaskBootThread;
+ import org.slf4j.Logger;
+ import org.slf4j.LoggerFactory;
+@@ -75,8 +76,15 @@ public class ScrcpyServerUtil {
+         // 启动输入流
+         ScrcpyInputSocketThread scrcpyInputSocketThread = new ScrcpyInputSocketThread(iDevice, new LinkedBlockingQueue<>(), scrcpyThread, session);
+         // 启动输出流
+-        ScrcpyOutputSocketThread scrcpyOutputSocketThread = new ScrcpyOutputSocketThread(scrcpyInputSocketThread, session);
+-        TaskManager.startChildThread(key, scrcpyInputSocketThread, scrcpyOutputSocketThread);
++        if (session != null) {
++            ScreenMap.getMap().put(session, scrcpyThread);
++        }
++        if (scrcpyThread.usesModernScrcpy()) {
++            TaskManager.startChildThread(key, scrcpyInputSocketThread);
++        } else {
++            ScrcpyOutputSocketThread outputThread = new ScrcpyOutputSocketThread(scrcpyInputSocketThread, session);
++            TaskManager.startChildThread(key, scrcpyInputSocketThread, outputThread);
++        }
+         return scrcpyThread; // server线程
+     }
+
+diff --git a/src/main/java/org/cloud/sonic/agent/transport/TransportClient.java b/src/main/java/org/cloud/sonic/agent/transport/TransportClient.java
+index 66c62af..a9d165a
+--- a/src/main/java/org/cloud/sonic/agent/transport/TransportClient.java
++++ b/src/main/java/org/cloud/sonic/agent/transport/TransportClient.java
+@@ -256,12 +256,7 @@ public class TransportClient extends WebSocketClient {
+                         TransportWorker.client.send(agentInfo.toJSONString());
+                         IDevice[] iDevices = AndroidDeviceBridgeTool.getRealOnLineDevices();
+                         for (IDevice d : iDevices) {
+-                            String status = AndroidDeviceManagerMap.getStatusMap().get(d.getSerialNumber());
+-                            if (status != null) {
+-                                AndroidDeviceLocalStatus.send(d.getSerialNumber(), status);
+-                            } else {
+-                                AndroidDeviceLocalStatus.send(d.getSerialNumber(), d.getState() == null ? null : d.getState().toString());
+-                            }
++                            AndroidDeviceLocalStatus.reportDevice(d, new JSONObject(), false);
+                         }
+                         List<String> udIds = SibTool.getDeviceList();
+                         for (String u : udIds) {
+diff --git a/src/main/java/org/cloud/sonic/agent/websockets/AndroidScreenWSServer.java b/src/main/java/org/cloud/sonic/agent/websockets/AndroidScreenWSServer.java
+index 4b135f2..0b25067
+--- a/src/main/java/org/cloud/sonic/agent/websockets/AndroidScreenWSServer.java
++++ b/src/main/java/org/cloud/sonic/agent/websockets/AndroidScreenWSServer.java
+@@ -31,6 +31,7 @@ import org.cloud.sonic.agent.common.maps.AndroidDeviceManagerMap;
+ import org.cloud.sonic.agent.common.maps.ScreenMap;
+ import org.cloud.sonic.agent.common.maps.WebSocketSessionMap;
+ import org.cloud.sonic.agent.tests.android.minicap.MiniCapUtil;
++import org.cloud.sonic.agent.tests.android.scrcpy.ScrcpyLocalThread;
+ import org.cloud.sonic.agent.tests.android.scrcpy.ScrcpyServerUtil;
+ import org.cloud.sonic.agent.tests.handlers.AndroidMonitorHandler;
+ import org.cloud.sonic.agent.tools.BytesTool;
+@@ -130,7 +131,10 @@ public class AndroidScreenWSServer implements IAndroidWSServer {
+                         rotationJson.put("msg", "rotation");
+                         rotationJson.put("value", Integer.parseInt(res) * 90);
+                         BytesTool.sendText(session, rotationJson.toJSONString());
+-                        startScreen(session);
++                        if (!(ScreenMap.getMap().get(session) instanceof ScrcpyLocalThread scrcpy)
++                                || !scrcpy.usesModernScrcpy() || !scrcpy.isAlive()) {
++                            startScreen(session);
++                        }
+                     });
+                 } else {
+                     startScreen(session);
+@@ -162,8 +166,7 @@ public class AndroidScreenWSServer implements IAndroidWSServer {
+             switch (typeMap.get(iDevice.getSerialNumber())) {
+                 case "scrcpy" -> {
+                     ScrcpyServerUtil scrcpyServerUtil = new ScrcpyServerUtil();
+-                    Thread scrcpyThread = scrcpyServerUtil.start(iDevice.getSerialNumber(), AndroidDeviceManagerMap.getRotationMap().get(iDevice.getSerialNumber()), session);
+-                    ScreenMap.getMap().put(session, scrcpyThread);
++                    scrcpyServerUtil.start(iDevice.getSerialNumber(), AndroidDeviceManagerMap.getRotationMap().get(iDevice.getSerialNumber()), session);
+                 }
+                 case "minicap" -> {
+                     MiniCapUtil miniCapUtil = new MiniCapUtil();
+diff --git a/src/main/java/org/cloud/sonic/agent/websockets/AndroidTerminalWSServer.java b/src/main/java/org/cloud/sonic/agent/websockets/AndroidTerminalWSServer.java
+index d366715..9c892f7
+--- a/src/main/java/org/cloud/sonic/agent/websockets/AndroidTerminalWSServer.java
++++ b/src/main/java/org/cloud/sonic/agent/websockets/AndroidTerminalWSServer.java
+@@ -21,6 +21,7 @@ import com.alibaba.fastjson.JSON;
+ import com.alibaba.fastjson.JSONObject;
+ import com.android.ddmlib.IDevice;
+ import com.android.ddmlib.IShellOutputReceiver;
++import com.android.ddmlib.MultiLineReceiver;
+ import jakarta.websocket.*;
+ import jakarta.websocket.server.PathParam;
+ import jakarta.websocket.server.ServerEndpoint;
+@@ -39,7 +40,13 @@ import org.springframework.stereotype.Component;
+ import java.io.*;
+ import java.net.Socket;
+ import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.nio.file.StandardCopyOption;
++import java.util.HashSet;
+ import java.util.Map;
++import java.util.Set;
++import java.util.UUID;
+ import java.util.concurrent.ConcurrentHashMap;
+ import java.util.concurrent.Future;
+ import java.util.concurrent.ScheduledFuture;
+@@ -71,6 +78,10 @@ public class AndroidTerminalWSServer implements IAndroidWSServer {
+         }
+
+         IDevice iDevice = AndroidDeviceBridgeTool.getIDeviceByUdId(udId);
++        if (iDevice == null) {
++            session.close(new CloseReason(CloseReason.CloseCodes.CANNOT_ACCEPT, "Device is offline"));
++            return;
++        }
+
+         session.getUserProperties().put("udId", udId);
+         session.getUserProperties().put("id", String.format("%s-%s", this.getClass().getSimpleName(), udId));
+@@ -93,20 +104,18 @@ public class AndroidTerminalWSServer implements IAndroidWSServer {
+         });
+         terminalMap.put(session, terminal);
+         logcatMap.put(session, logcat);
+-        int wait = 0;
+-        boolean isInstall = true;
+-        while (AndroidAPKMap.getMap().get(udId) == null || (!AndroidAPKMap.getMap().get(udId))) {
+-            Thread.sleep(500);
+-            wait++;
+-            if (wait >= 40) {
+-                isInstall = false;
+-                break;
++        boolean useDeviceAppList = usesDeviceAppList(iDevice);
++        if (!useDeviceAppList) {
++            int wait = 0;
++            while (!Boolean.TRUE.equals(AndroidAPKMap.getMap().get(udId))) {
++                if (wait++ == 40 || !session.isOpen()) {
++                    log.info("Sonic APK did not become ready for {}", udId);
++                    exit(session);
++                    return;
++                }
++                Thread.sleep(500);
+             }
+         }
+-        if (!isInstall) {
+-            log.info("Waiting for apk install timeout!");
+-            exit(session);
+-        }
+
+         session.getUserProperties().put("schedule", ScheduleTool.schedule(() -> {
+             log.info("time up!");
+@@ -118,7 +127,9 @@ public class AndroidTerminalWSServer implements IAndroidWSServer {
+             }
+         }, BytesTool.remoteTimeout));
+
+-        startService(udIdMap.get(session), session);
++        if (!useDeviceAppList) {
++            startService(iDevice, session);
++        }
+     }
+
+     @OnMessage
+@@ -127,7 +138,14 @@ public class AndroidTerminalWSServer implements IAndroidWSServer {
+         log.info("{} send: {}", session.getUserProperties().get("id").toString(), msg);
+         switch (msg.getString("type")) {
+             case "appList": {
+-                startService(udIdMap.get(session), session);
++                IDevice device = udIdMap.get(session);
++                if (device == null) {
++                    break;
++                }
++                if (usesDeviceAppList(device) && sendDeviceAppList(device, session)) {
++                    break;
++                }
++                startService(device, session);
+                 if (outputStreamMap.get(session) != null) {
+                     try {
+                         outputStreamMap.get(session).write("action_get_all_app_info".getBytes(StandardCharsets.UTF_8));
+@@ -269,11 +287,13 @@ public class AndroidTerminalWSServer implements IAndroidWSServer {
+     private void exit(Session session) {
+         synchronized (session) {
+             ScheduledFuture<?> future = (ScheduledFuture<?>) session.getUserProperties().get("schedule");
+-            future.cancel(true);
++            if (future != null) {
++                future.cancel(true);
++            }
+             WebSocketSessionMap.removeSession(session);
+             removeUdIdMapAndSet(session);
+             Future<?> cmd = terminalMap.get(session);
+-            if (!cmd.isDone() || !cmd.isCancelled()) {
++            if (cmd != null && !cmd.isDone()) {
+                 try {
+                     cmd.cancel(true);
+                 } catch (Exception e) {
+@@ -283,7 +303,7 @@ public class AndroidTerminalWSServer implements IAndroidWSServer {
+             stopService(session);
+             terminalMap.remove(session);
+             Future<?> logcat = logcatMap.get(session);
+-            if (!logcat.isDone() || !logcat.isCancelled()) {
++            if (logcat != null && !logcat.isDone()) {
+                 try {
+                     logcat.cancel(true);
+                 } catch (Exception e) {
+@@ -297,7 +317,78 @@ public class AndroidTerminalWSServer implements IAndroidWSServer {
+             } catch (IOException e) {
+                 e.printStackTrace();
+             }
+-            log.info("{} : quit.", session.getUserProperties().get("id").toString());
++            log.info("{} : quit.", session.getUserProperties().get("id"));
++        }
++    }
++
++    private static boolean usesDeviceAppList(IDevice device) {
++        return AndroidDeviceBridgeTool.getApiLevel(device) >= 29;
++    }
++
++    private boolean sendDeviceAppList(IDevice device, Session session) {
++        Set<String> packages = AndroidDeviceBridgeTool.listAppPackages(device);
++        JSONObject appList = new JSONObject();
++        appList.put("msg", "appListPackages");
++        appList.put("packages", packages);
++        BytesTool.sendText(session, appList.toJSONString());
++        if (packages.isEmpty()) {
++            return false;
++        }
++
++        // Use separate device paths because scrcpy cleans up its own JAR during mirroring.
++        String prefix = "/data/local/tmp/sonic-app-info-" + UUID.randomUUID();
++        String helperJar = prefix + ".jar";
++        String scrcpyJar = prefix + "-scrcpy.jar";
++        Path localHelper = null;
++        Set<String> remaining = new HashSet<>(packages);
++        try (InputStream helper = AndroidTerminalWSServer.class.getResourceAsStream("/sonic-app-info.jar")) {
++            if (helper == null) {
++                log.warn("Agent is missing the Android app metadata helper");
++                return false;
++            }
++            localHelper = Files.createTempFile("sonic-app-info-", ".jar");
++            Files.copy(helper, localHelper, StandardCopyOption.REPLACE_EXISTING);
++            device.pushFile(localHelper.toString(), helperJar);
++            device.pushFile(new File("plugins/scrcpy-server-v5.1").getAbsolutePath(), scrcpyJar);
++            String command = "chmod 444 " + helperJar + " " + scrcpyJar
++                    + " && CLASSPATH=" + helperJar + ":" + scrcpyJar
++                    + " app_process / org.cloud.sonic.appinfo.AppInfo " + String.join(" ", packages);
++            device.executeShellCommand(command, new MultiLineReceiver() {
++                @Override
++                public void processNewLines(String[] lines) {
++                    for (String line : lines) {
++                        if (!line.startsWith("{")) {
++                            continue;
++                        }
++                        JSONObject info = JSON.parseObject(line);
++                        if (info == null || !remaining.remove(info.getString("packageName"))) {
++                            continue;
++                        }
++                        JSONObject message = new JSONObject();
++                        message.put("msg", "appListDetail");
++                        message.put("detail", info);
++                        BytesTool.sendText(session, message.toJSONString());
++                    }
++                }
++
++                @Override
++                public boolean isCancelled() {
++                    return !session.isOpen();
++                }
++            }, 15, TimeUnit.SECONDS);
++            return remaining.isEmpty();
++        } catch (Exception e) {
++            log.warn("Could not read app metadata from {}", device.getSerialNumber(), e);
++            return false;
++        } finally {
++            if (localHelper != null) {
++                AndroidDeviceBridgeTool.executeCommand(device, "rm -f " + helperJar + " " + scrcpyJar);
++                try {
++                    Files.deleteIfExists(localHelper);
++                } catch (IOException e) {
++                    log.warn("Could not remove {}", localHelper, e);
++                }
++            }
+         }
+     }
+
+diff --git a/src/main/java/org/cloud/sonic/agent/websockets/AndroidWSServer.java b/src/main/java/org/cloud/sonic/agent/websockets/AndroidWSServer.java
+--- a/src/main/java/org/cloud/sonic/agent/websockets/AndroidWSServer.java
++++ b/src/main/java/org/cloud/sonic/agent/websockets/AndroidWSServer.java
+@@ -81,14 +81,16 @@
+         boolean lockSuccess = DevicesLockMap.lockByUdId(udId, 30L, TimeUnit.SECONDS);
+         if (!lockSuccess) {
+             log.info("Fail to get device lock... please make sure device is not busy.");
++            session.close(new CloseReason(CloseReason.CloseCodes.CANNOT_ACCEPT, "Device is busy"));
+             return;
+         }
+-        log.info("android lock udId：{}", udId);
+-        AndroidDeviceLocalStatus.startDebug(udId);
+
+         IDevice iDevice = AndroidDeviceBridgeTool.getIDeviceByUdId(udId);
+-        if (iDevice == null) {
+-            log.info("Target device is not connecting, please check the connection.");
++        if (iDevice == null || !session.isOpen()) {
++            DevicesLockMap.unlockAndRemoveByUdId(udId);
++            if (session.isOpen()) {
++                session.close(new CloseReason(CloseReason.CloseCodes.CANNOT_ACCEPT, "Device is offline"));
++            }
+             return;
+         }
+
+@@ -96,6 +98,8 @@
+         session.getUserProperties().put("id", String.format("%s-%s", this.getClass().getSimpleName(), udId));
+         WebSocketSessionMap.addSession(session);
+         saveUdIdMapAndSet(session, iDevice);
++        AndroidDeviceLocalStatus.startDebug(udId);
++        log.info("android lock udId: {}", udId);
+
+         // 更新使用用户
+         JSONObject jsonDebug = new JSONObject();
+@@ -115,8 +119,6 @@
+             }
+         }, BytesTool.remoteTimeout));
+
+-        saveUdIdMapAndSet(session, iDevice);
+-
+         AndroidAPKMap.getMap().put(udId, false);
+
+         if (!AndroidDeviceBridgeTool.installSonicApk(iDevice)) {
+@@ -142,13 +144,7 @@
+
+     @OnClose
+     public void onClose(Session session) {
+-        String udId = (String) session.getUserProperties().get("udId");
+-        try {
+-            exit(session);
+-        } finally {
+-            DevicesLockMap.unlockAndRemoveByUdId(udId);
+-            log.info("android unlock udId：{}", udId);
+-        }
++        exit(session);
+     }
+
+     @OnError
+@@ -287,7 +283,19 @@
+                             )
+                     );
+                     case "openApp" -> AndroidDeviceThreadPool.cachedThreadPool.execute(() -> {
+-                        AndroidDeviceBridgeTool.activateApp(iDevice, msg.getString("pkg"));
++                        String packageName = msg.getString("pkg");
++                        JSONObject result = new JSONObject();
++                        result.put("msg", "openAppResult");
++                        result.put("pkg", packageName);
++                        try {
++                            AndroidDeviceBridgeTool.openLauncherApp(iDevice, packageName);
++                            result.put("status", "success");
++                        } catch (IllegalArgumentException | IllegalStateException e) {
++                            result.put("status", "fail");
++                            result.put("reason", e.getMessage());
++                            log.warn("Could not open {} on {}: {}", packageName, iDevice.getSerialNumber(), e.getMessage());
++                        }
++                        BytesTool.sendText(session, result.toJSONString());
+                     });
+                     case "killApp" -> AndroidDeviceThreadPool.cachedThreadPool.execute(() -> {
+                         AndroidDeviceBridgeTool.forceStop(iDevice, msg.getString("pkg"));
+@@ -415,12 +423,20 @@
+             JSONObject result = new JSONObject();
+             AndroidDeviceThreadPool.cachedThreadPool.execute(() -> {
+                 try {
+-                    AndroidDeviceLocalStatus.startDebug(iDevice.getSerialNumber());
++                    if (!session.isOpen()) {
++                        return;
++                    }
+                     int port = AndroidDeviceBridgeTool.startUiaServer(iDevice);
+                     androidStepHandler.startAndroidDriver(iDevice, port);
+                     result.put("status", "success");
+                     result.put("port", port);
+-                    HandlerMap.getAndroidMap().put(iDevice.getSerialNumber(), androidStepHandler);
++                    synchronized (session) {
++                        if (session.isOpen() && udIdMap.get(session) == iDevice) {
++                            HandlerMap.getAndroidMap().put(iDevice.getSerialNumber(), androidStepHandler);
++                        } else {
++                            androidStepHandler.closeAndroidDriver();
++                        }
++                    }
+                 } catch (Exception e) {
+                     log.error(e.getMessage());
+                     result.put("status", "error");
+@@ -435,39 +451,49 @@
+
+     private void exit(Session session) {
+         synchronized (session) {
+-            ScheduledFuture<?> future = (ScheduledFuture<?>) session.getUserProperties().get("schedule");
+-            future.cancel(true);
+-            AndroidDeviceLocalStatus.finish(session.getUserProperties().get("udId") + "");
++            String udId = (String) session.getUserProperties().remove("udId");
++            if (udId == null) {
++                return;
++            }
+             IDevice iDevice = udIdMap.get(session);
+             try {
+-                AndroidStepHandler androidStepHandler = HandlerMap.getAndroidMap().get(iDevice.getSerialNumber());
+-                if (androidStepHandler != null) {
+-                    androidStepHandler.closeAndroidDriver();
+-                }
+-            } catch (Exception e) {
+-                log.info("close driver failed.");
++                ScheduledFuture<?> future = (ScheduledFuture<?>) session.getUserProperties().get("schedule");
++                if (future != null) {
++                    future.cancel(true);
++                }
++
++                AndroidStepHandler handler = HandlerMap.getAndroidMap().remove(udId);
++                if (handler != null) {
++                    try {
++                        handler.closeAndroidDriver();
++                    } catch (Exception e) {
++                        log.info("close driver failed.", e);
++                    }
++                }
++                if (iDevice != null) {
++                    AndroidDeviceBridgeTool.clearProxy(iDevice);
++                    AndroidDeviceBridgeTool.clearWebView(iDevice);
++                    AndroidSupplyTool.stopShare(udId);
++                    AndroidSupplyTool.stopPerfmon(udId);
++                    SGMTool.stopProxy(udId);
++                    AndroidAPKMap.getMap().remove(udId);
++                    AndroidTouchHandler.stopTouch(iDevice);
++                    if (AndroidDeviceBridgeTool.getOrientation(iDevice) != 0) {
++                        AndroidDeviceBridgeTool.pressKey(iDevice, AndroidKey.HOME);
++                    }
++                }
+             } finally {
+-                HandlerMap.getAndroidMap().remove(iDevice.getSerialNumber());
+-            }
+-            if (iDevice != null) {
+-                AndroidDeviceBridgeTool.clearProxy(iDevice);
+-                AndroidDeviceBridgeTool.clearWebView(iDevice);
+-                AndroidSupplyTool.stopShare(iDevice.getSerialNumber());
+-                AndroidSupplyTool.stopPerfmon(iDevice.getSerialNumber());
+-                SGMTool.stopProxy(iDevice.getSerialNumber());
+-                AndroidAPKMap.getMap().remove(iDevice.getSerialNumber());
+-                AndroidTouchHandler.stopTouch(iDevice);
+-            }
+-            removeUdIdMapAndSet(session);
+-            WebSocketSessionMap.removeSession(session);
+-            try {
+-                session.close();
+-            } catch (IOException e) {
+-                e.printStackTrace();
+-            }
+-            log.info("{} : quit.", session.getUserProperties().get("id").toString());
+-            if (AndroidDeviceBridgeTool.getOrientation(iDevice) != 0) {
+-                AndroidDeviceBridgeTool.pressKey(iDevice, AndroidKey.HOME);
++                removeUdIdMapAndSet(session);
++                WebSocketSessionMap.removeSession(session);
++                AndroidDeviceLocalStatus.finish(udId);
++                DevicesLockMap.unlockAndRemoveByUdId(udId);
++                try {
++                    if (session.isOpen()) {
++                        session.close();
++                    }
++                } catch (IOException e) {
++                    log.warn("Could not close Android remote session for {}", udId, e);
++                }
+             }
+         }
+     }

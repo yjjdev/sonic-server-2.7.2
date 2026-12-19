@@ -786,6 +786,8 @@ const androidRemoteTS = {
   getSuccess: 'Get Success!',
   getPsSuccess: 'Get snapshot was successful!',
   loadIng: 'Loading the application list, please wait...',
+  openAppSuccess: 'Launch requested for {pkg}',
+  openAppFailed: 'Could not launch {pkg}: {reason}',
   messageTwo:
     'Automatic global proxy has been canceled, please configure the proxy manually',
   startUninstall: 'Starting to uninstall! Please wait...',
