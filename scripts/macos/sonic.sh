@@ -58,7 +58,7 @@ deploy_stack() {
         web_after=$(compose "$@" ps -q sonic-client-web)
         gateway_after=$(compose "$@" ps -q sonic-server-gateway)
         if [[ "$web_before" == "$web_after" && "$gateway_before" != "$gateway_after" ]]; then
-            compose "$@" exec -T sonic-client-web nginx -s reload
+            compose "$@" exec -T sonic-client-web nginx -s reload </dev/null
         fi
     fi
 }
