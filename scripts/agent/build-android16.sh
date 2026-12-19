@@ -16,6 +16,11 @@ case "$platform" in
 esac
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+source_archive=${SONIC_AGENT_SOURCE_ARCHIVE:-}
+if [[ -n "$source_archive" ]]; then
+    source_archive_dir=$(cd -- "$(dirname -- "$source_archive")" && pwd -P)
+    source_archive="$source_archive_dir/$(basename -- "$source_archive")"
+fi
 android_sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-"$HOME/Library/Android/sdk"}}
 android_jar="$android_sdk/platforms/android-34/android.jar"
 d8_jar="$android_sdk/build-tools/34.0.0/lib/d8.jar"
@@ -33,22 +38,46 @@ trap 'rm -rf -- "$work_dir"' EXIT
 scrcpy_version=5.1
 scrcpy_file="scrcpy-server-v$scrcpy_version"
 scrcpy_sha256=7adb82c9634e015df3b34d7eef44a2a0fde4cd2a5d302a886e438e47f15c1739
+agent_commit=acae68d4abe2a5cf22db732368912446f2172a9e
+agent_archive_sha256=e11b9b5f044aa0552079ba2eb87fc61844090b4bb3c12b40ce0145ae354471db
+download=(curl --fail --progress-bar --show-error --location --connect-timeout 15 --max-time 90 --retry 2)
 
-cd -- "$work_dir"
-curl --fail --silent --show-error --location --retry 2 \
-    "https://github.com/Genymobile/scrcpy/releases/download/v$scrcpy_version/$scrcpy_file" \
-    --output "$scrcpy_file"
-if command -v sha256sum >/dev/null; then
-    printf '%s  %s\n' "$scrcpy_sha256" "$scrcpy_file" | sha256sum -c -
-else
-    printf '%s  %s\n' "$scrcpy_sha256" "$scrcpy_file" | shasum -a 256 -c -
+verify_sha256() {
+    if command -v sha256sum >/dev/null; then
+        printf '%s  %s\n' "$1" "$2" | sha256sum -c -
+    else
+        printf '%s  %s\n' "$1" "$2" | shasum -a 256 -c -
+    fi
+}
+
+if [[ -n "$source_archive" ]]; then
+    verify_sha256 "$agent_archive_sha256" "$source_archive"
 fi
 
-curl --fail --silent --show-error --location --retry 2 \
-    https://codeload.github.com/SonicCloudOrg/sonic-agent/tar.gz/acae68d4abe2a5cf22db732368912446f2172a9e \
-    --output agent.tar.gz
+cd -- "$work_dir"
+printf '正在下载 scrcpy %s。\n' "$scrcpy_version"
+"${download[@]}" \
+    "https://github.com/Genymobile/scrcpy/releases/download/v$scrcpy_version/$scrcpy_file" \
+    --output "$scrcpy_file"
+verify_sha256 "$scrcpy_sha256" "$scrcpy_file"
+
 mkdir agent
-tar -xzf agent.tar.gz --strip-components=1 -C agent
+if [[ -n "$source_archive" ]]; then
+    printf '正在解压已校验的 Agent 源码。\n'
+    tar -xzf "$source_archive" --strip-components=1 -C agent
+else
+    printf '正在下载 Agent 源码 %s。\n' "$agent_commit"
+    if "${download[@]}" "https://codeload.github.com/SonicCloudOrg/sonic-agent/tar.gz/$agent_commit" \
+        --output agent.tar.gz; then
+        tar -xzf agent.tar.gz --strip-components=1 -C agent
+    else
+        printf '源码归档下载失败，改用 Git 获取同一提交。\n' >&2
+        git -C agent init --quiet
+        git -C agent -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 fetch --depth=1 \
+            https://github.com/SonicCloudOrg/sonic-agent.git "$agent_commit"
+        git -C agent -c core.autocrlf=false checkout --quiet --detach "$agent_commit"
+    fi
+fi
 android_websocket=agent/src/main/java/org/cloud/sonic/agent/websockets/AndroidWSServer.java
 tr -d '\r' < "$android_websocket" > android-websocket.java
 mv -- android-websocket.java "$android_websocket"
@@ -56,6 +85,7 @@ git -C agent apply "$script_dir/android16.patch"
 sed 's/<version>SONIC_VERSION<\//<version>2.7.2<\//' agent/pom.xml > pom.xml
 mv -- pom.xml agent/pom.xml
 
+printf '正在编译 Android 应用信息采集器。\n'
 mkdir -p app-info-classes agent/src/main/android-resources
 javac --release 8 -cp "$android_jar" -d app-info-classes "$script_dir/android/AppInfo.java"
 java -cp "$d8_jar" com.android.tools.r8.D8 --release --min-api 28 --lib "$android_jar" \
@@ -70,12 +100,14 @@ if [[ ${SONIC_MAVEN_DOCKER:-0} == 1 ]] || ! command -v mvn >/dev/null 2>&1; then
     case "$OSTYPE" in
         msys*|cygwin*) docker_work_dir=$(cygpath -am "$work_dir") ;;
     esac
+    printf '正在用 Docker Maven 构建 Agent。\n'
     MSYS2_ARG_CONV_EXCL='*' docker run --rm \
         --mount "type=bind,source=$docker_work_dir,target=/workspace" \
         --mount type=volume,source=sonic-maven-cache,target=/root/.m2 \
         --workdir /workspace \
         maven:3-eclipse-temurin-17 mvn "${maven_args[@]}"
 else
+    printf '正在用本机 Maven 构建 Agent。\n'
     mvn "${maven_args[@]}"
 fi
 
