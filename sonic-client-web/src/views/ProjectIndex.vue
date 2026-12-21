@@ -186,6 +186,7 @@ const setStatus = (data) => {
     { name: 1, value: 0 },
     { name: 2, value: 0 },
     { name: 3, value: 0 },
+    { name: 5, value: 0 },
   ];
   for (const i in data) {
     for (const j in result) {
@@ -277,6 +278,9 @@ const getData = () => {
                     break;
                   case 3:
                     name = $t('projectIndexTS.code.fail');
+                    break;
+                  case 5:
+                    name = $t('resultDetailTS.page.testException');
                     break;
                 }
                 return { name, value: obj.value };

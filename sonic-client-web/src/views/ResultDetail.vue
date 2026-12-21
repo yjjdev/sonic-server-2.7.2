@@ -390,6 +390,7 @@ const findCaseStatus = (id) => {
           { value: 0, name: $t('elements.warn') },
           { value: 0, name: $t('projectIndexTS.code.fail') },
           { value: 0, name: $t('resultDetailTS.runIng') },
+          { value: 0, name: $t('resultDetailTS.page.testException') },
         ];
         for (const i in testCaseList.value) {
           legend[testCaseList.value[i].status].value++;
@@ -484,6 +485,9 @@ onUnmounted(() => {
             <el-tag v-if="results['status'] === 2" type="warning" size="small"
               >{{ $t('resultDetailTS.page.testAlert') }}
             </el-tag>
+            <el-tag v-if="results['status'] === 5" type="warning" size="small"
+              >{{ $t('resultDetailTS.page.testException') }}
+            </el-tag>
           </el-form-item>
           <el-form-item :label="$t('packagesTS.creatTime')">
             <span>{{ results['createTime'] }}</span>
@@ -530,7 +534,7 @@ onUnmounted(() => {
             :type="
               c.status === 1
                 ? 'success'
-                : c.status === 2
+                : c.status === 2 || c.status === 5
                 ? 'warning'
                 : c.status === 3
                 ? 'danger'
@@ -550,6 +554,8 @@ onUnmounted(() => {
                 ? $t('elements.warn')
                 : c.status === 3
                 ? $t('projectIndexTS.code.fail')
+                : c.status === 5
+                ? $t('resultDetailTS.page.testException')
                 : $t('resultDetailTS.runIng')
             }}
           </el-tag>
@@ -585,7 +591,7 @@ onUnmounted(() => {
                   :type="
                     d.status === 1
                       ? 'success'
-                      : d.status === 2
+                      : d.status === 2 || d.status === 5
                       ? 'warning'
                       : d.status === 3
                       ? 'danger'
@@ -603,6 +609,8 @@ onUnmounted(() => {
                       ? $t('elements.warn')
                       : d.status === 3
                       ? $t('projectIndexTS.code.fail')
+                      : d.status === 5
+                      ? $t('resultDetailTS.page.testException')
                       : $t('resultDetailTS.runIng')
                   }}
                 </el-tag>

@@ -602,6 +602,7 @@ const resultDetailTS = {
     runStatus: '运行状态',
     testPass: '测试通过',
     testFail: '测试失败',
+    testException: '実行異常',
     testAlert: '测试告警',
     endTime: '结束时间',
     totalTime: '总耗时',

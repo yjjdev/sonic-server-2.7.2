@@ -112,6 +112,9 @@ onMounted(() => {
         <el-tag v-if="scope.row.status === 2" type="warning" size="small"
           >{{ $t('resultDetailTS.page.testAlert') }}
         </el-tag>
+        <el-tag v-if="scope.row.status === 5" type="warning" size="small"
+          >{{ $t('resultDetailTS.page.testException') }}
+        </el-tag>
       </template>
     </el-table-column>
     <el-table-column
