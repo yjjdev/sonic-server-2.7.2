@@ -600,6 +600,7 @@ const resultDetailTS = {
     runStatus: '運行狀態',
     testPass: '測試通過',
     testFail: '測試失敗',
+    testException: '異常',
     testAlert: '測試警報',
     endTime: '結束時間',
     totalTime: '總耗時',

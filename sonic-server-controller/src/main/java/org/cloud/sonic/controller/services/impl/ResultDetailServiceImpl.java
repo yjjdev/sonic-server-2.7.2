@@ -25,6 +25,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import org.cloud.sonic.controller.mapper.ResultDetailMapper;
 import org.cloud.sonic.controller.models.domain.Devices;
 import org.cloud.sonic.controller.models.domain.ResultDetail;
+import org.cloud.sonic.controller.models.interfaces.ResultDetailStatus;
 import org.cloud.sonic.controller.services.DevicesService;
 import org.cloud.sonic.controller.services.ResultDetailService;
 import org.cloud.sonic.controller.services.ResultsService;
@@ -41,6 +42,7 @@ import java.util.List;
  */
 @Service
 public class ResultDetailServiceImpl extends SonicServiceImpl<ResultDetailMapper, ResultDetail> implements ResultDetailService {
+    private static final String FASTBOT_EXCEPTION_STEP = "Fastbot 结果异常";
 
     @Autowired
     private ResultDetailMapper resultDetailMapper;
@@ -64,6 +66,16 @@ public class ResultDetailServiceImpl extends SonicServiceImpl<ResultDetailMapper
         resultInfo.setDeviceId(resultDevice == null ? 0 : resultDevice.getId());
 
         if (resultInfo.getType().equals("status")) {
+            // Agent reports WARN for an interrupted Fastbot run and sends its step log first.
+            if (Integer.valueOf(ResultDetailStatus.WARN).equals(resultInfo.getStatus()) && baseMapper.exists(
+                    new LambdaQueryWrapper<ResultDetail>()
+                            .eq(ResultDetail::getResultId, resultInfo.getResultId())
+                            .eq(ResultDetail::getCaseId, resultInfo.getCaseId())
+                            .eq(ResultDetail::getDeviceId, resultInfo.getDeviceId())
+                            .eq(ResultDetail::getType, "step")
+                            .eq(ResultDetail::getDes, FASTBOT_EXCEPTION_STEP))) {
+                resultInfo.setStatus(ResultDetailStatus.EXCEPTION);
+            }
             baseMapper.delete(new LambdaQueryWrapper<ResultDetail>()
                     .eq(ResultDetail::getResultId, resultInfo.getResultId())
                     .eq(ResultDetail::getType, resultInfo.getType())

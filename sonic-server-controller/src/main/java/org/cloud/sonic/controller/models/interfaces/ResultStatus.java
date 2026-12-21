@@ -10,4 +10,13 @@ public interface ResultStatus {
     int PASS = 1;
     int WARNING = 2;
     int FAIL = 3;
+    int EXCEPTION = 5;
+
+    static int highest(int first, int second) {
+        if (first == EXCEPTION || second == EXCEPTION) {
+            int other = first == EXCEPTION ? second : first;
+            return other == FAIL || other == ResultDetailStatus.RUNNING ? other : EXCEPTION;
+        }
+        return Math.max(first, second);
+    }
 }

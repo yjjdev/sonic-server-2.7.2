@@ -155,9 +155,7 @@ public class ResultsServiceImpl extends SonicServiceImpl<ResultsMapper, Results>
                             JSONObject deviceIdAndStatus = new JSONObject();
                             deviceIdAndStatus.put("deviceId", statusList.get(i).getInteger("device_id"));
                             deviceIdAndStatus.put("status", statusList.get(i).getInteger("status"));
-                            if (statusList.get(i).getInteger("status") > status) {
-                                status = statusList.get(i).getInteger("status");
-                            }
+                            status = ResultStatus.highest(status, statusList.get(i).getInteger("status"));
                             device.add(deviceIdAndStatus);
                             statusList.remove(i);
                         }
@@ -234,7 +232,7 @@ public class ResultsServiceImpl extends SonicServiceImpl<ResultsMapper, Results>
                     case 1:
                         suc += j.getInteger("total");
                         break;
-                    case 2:
+                    case ResultStatus.WARNING, ResultStatus.EXCEPTION:
                         warn += j.getInteger("total");
                         break;
                     case 3:
@@ -265,7 +263,7 @@ public class ResultsServiceImpl extends SonicServiceImpl<ResultsMapper, Results>
                     case 1:
                         suc += j.getInteger("total");
                         break;
-                    case 2:
+                    case ResultStatus.WARNING, ResultStatus.EXCEPTION:
                         warn += j.getInteger("total");
                         break;
                     case 3:
@@ -307,10 +305,13 @@ public class ResultsServiceImpl extends SonicServiceImpl<ResultsMapper, Results>
         int failCount = 0;
         int sucCount = 0;
         int warnCount = 0;
+        int exceptionCount = 0;
         int status;
         for (ResultDetail resultDetail : resultDetailList) {
             if (resultDetail.getStatus() == ResultDetailStatus.FAIL) {
                 failCount++;
+            } else if (resultDetail.getStatus() == ResultDetailStatus.EXCEPTION) {
+                exceptionCount++;
             } else if (resultDetail.getStatus() == ResultDetailStatus.WARN) {
                 warnCount++;
             } else {
@@ -319,14 +320,16 @@ public class ResultsServiceImpl extends SonicServiceImpl<ResultsMapper, Results>
         }
         if (failCount > 0) {
             status = ResultStatus.FAIL;
+        } else if (exceptionCount > 0) {
+            status = ResultStatus.EXCEPTION;
         } else if (warnCount > 0) {
             status = ResultStatus.WARNING;
         } else {
             status = ResultStatus.PASS;
         }
         //状态赋予等级最高的
-        results.setStatus(status > results.getStatus() ? status : results.getStatus());
-        if (results.getSendMsgCount() < 1 && sucCount == 0 && failCount == 0 && warnCount == 0) {
+        results.setStatus(ResultStatus.highest(status, results.getStatus()));
+        if (results.getSendMsgCount() < 1 && resultDetailList.isEmpty()) {
             delete(results.getId());
         } else {
             //发收相同的话，表明测试结束了
@@ -334,7 +337,7 @@ public class ResultsServiceImpl extends SonicServiceImpl<ResultsMapper, Results>
                 results.setEndTime(new Date());
                 save(results);
                 alertRobotsService.sendResultFinishReport(results.getSuiteId(),
-                        results.getSuiteName(), sucCount, warnCount, failCount, results.getProjectId(), results.getId());
+                        results.getSuiteName(), sucCount, warnCount + exceptionCount, failCount, results.getProjectId(), results.getId());
             }
         }
     }

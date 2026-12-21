@@ -667,6 +667,7 @@ const resultDetailTS = {
     runStatus: 'Status',
     testPass: 'Test passed',
     testFail: 'Test failed',
+    testException: 'Execution error',
     testAlert: 'Test Alert',
     endTime: 'End Time',
     totalTime: 'Spent time',
