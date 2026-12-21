@@ -166,6 +166,101 @@ String escapeReportText(String value) {
     return value.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
 }
 
+// Android 10+ 将设备任务和 ADB 日志连接独立运行，断线后按字节位置继续读取。
+void runFastbotWithReconnect(def device, def log, String command, String runDir, String marker, int minutes,
+                             FastbotLineReceiver receiver, Closure updateDevice, Closure finished) {
+    String serial = device.serialNumber
+    String startRunner = """
+umask 077
+cat > '${runDir}/runner.sh' <<'${marker}' || exit 1
+${command}
+${marker}
+(
+    trap '' HUP
+    sh '${runDir}/runner.sh'
+    printf '\\n%s\\n' '${marker} WORKER_FINISHED'
+) </dev/null > '${runDir}/runner.log' 2>&1 &
+printf '%s\\n' "\$!" > '${runDir}/runner.pid'
+"""
+    try {
+        device.executeShellCommand(startRunner, new FastbotLineReceiver({}), 15L, TimeUnit.SECONDS)
+    } catch (InterruptedException e) {
+        throw e
+    } catch (Exception ignored) {
+        // 启动确认可能丢失，下一次只读取该轮日志，不重复启动任务。
+    }
+
+    int chunkSize = 65536
+    long offset = 0L
+    long lastResponse = System.nanoTime()
+    long deadline = lastResponse + TimeUnit.MINUTES.toNanos(minutes + 12L)
+    boolean reconnecting = false
+    while (System.nanoTime() < deadline) {
+        def candidate = AndroidDeviceBridgeTool.getIDeviceByUdId(serial) ?: device
+        def chunk = new ByteArrayOutputStream()
+        if (candidate.isOnline()) {
+            String readLog = """
+[ -f '${runDir}/runner.log' ] || exit 1
+if [ -s '${runDir}/runner.pid' ] && ! kill -0 "\$(cat '${runDir}/runner.pid')" 2>/dev/null; then
+    echo '${marker} STOPPED'
+else
+    echo '${marker} ACTIVE'
+fi
+tail -c +${offset + 1} '${runDir}/runner.log' | head -c ${chunkSize}
+"""
+            def output = [
+                addOutput: { byte[] data, int start, int length -> chunk.write(data, start, length) },
+                flush: { },
+                isCancelled: { Thread.currentThread().isInterrupted() }
+            ] as IShellOutputReceiver
+            try {
+                candidate.executeShellCommand(readLog, output, 8L, TimeUnit.SECONDS)
+            } catch (InterruptedException e) {
+                throw e
+            } catch (Exception ignored) {
+                // 已收到的字节仍可使用，下一次从新的读取位置继续。
+            }
+        }
+
+        byte[] bytes = chunk.toByteArray()
+        int headerEnd = 0
+        while (headerEnd < bytes.length && bytes[headerEnd] != 10) {
+            headerEnd++
+        }
+        String state = headerEnd < bytes.length ? new String(bytes, 0, headerEnd, StandardCharsets.UTF_8) : ''
+        if (state in [marker + ' ACTIVE', marker + ' STOPPED']) {
+            lastResponse = System.nanoTime()
+            updateDevice.call(candidate)
+            if (reconnecting) {
+                log.sendStepLog(StepType.INFO, 'Fastbot 已恢复连接', '继续读取同一轮设备日志')
+                reconnecting = false
+            }
+            int length = bytes.length - headerEnd - 1
+            receiver.addOutput(bytes, headerEnd + 1, length)
+            offset += length
+            if (finished.call()) {
+                return
+            }
+            if (state.endsWith(' STOPPED') && length == 0) {
+                throw new IllegalStateException("设备端 Fastbot 已停止，未写出结束记录。日志目录 ${runDir}")
+            }
+            if (length == chunkSize) {
+                continue
+            }
+        } else {
+            if (!reconnecting) {
+                log.sendStepLog(StepType.WARN, 'Fastbot ADB 日志连接断开', '最多等待 120 秒恢复连接')
+                reconnecting = true
+            }
+            if (System.nanoTime() - lastResponse >= TimeUnit.SECONDS.toNanos(120)) {
+                throw new IllegalStateException("120 秒内未恢复 Fastbot 日志连接。设备端任务可能仍在运行，日志目录 ${runDir}")
+            }
+        }
+        Thread.sleep(2000L)
+    }
+    throw new IllegalStateException("等待设备端 Fastbot 完成超时。日志目录 ${runDir}")
+}
+
 Map runFastbotRound(Map settings, String profile, int minutes, long seed) {
     String packageName = settings.packageName
     String scenario = settings.scenario
@@ -333,6 +428,7 @@ echo '${marker} READY'
         }
     }
     boolean replayingEvents = false
+    boolean workerFinished = false
     def recordIssue = { String kind, String process, String pid, String detail ->
         String key = "${kind}/${process}/${pid}".toString()
         if (!findings.containsKey(key)) {
@@ -362,6 +458,7 @@ echo '${marker} READY'
     long summarizedCrashes = 0
     long summarizedAnrs = 0
     String automationConflict = null
+    String launchFailure = null
     boolean incompatibleRotationApi = false
     Map activeIssue = null
     String pendingAnrHeader = null
@@ -422,6 +519,13 @@ status=\$?
         if (message.startsWith(marker + ' EXIT ')) {
             replayingEvents = true
             exitCode = message.substring((marker + ' EXIT ').length()).toInteger()
+        } else if (message == marker + ' WORKER_FINISHED') {
+            workerFinished = true
+        } else if (message.startsWith(marker + ' APP_READY ')) {
+            log.sendStepLog(StepType.INFO, 'Fastbot 目标 App 已进入前台',
+                message.substring((marker + ' APP_READY ').length()))
+        } else if (message.startsWith(marker + ' APP_BLOCKED ')) {
+            launchFailure = message.substring((marker + ' APP_BLOCKED ').length())
         } else if (message == marker + ' LOGCAT_OK') {
             logcatOk = true
         } else if (message == marker + ' LOGCAT_FALLBACK') {
@@ -532,14 +636,46 @@ status=\$?
     })
 
     String runFlags = [entryFlags, bugreport ? '--bugreport' : ''].findAll { it }.join(' ')
-    String openEntry = entryUri ? """
-    entry_output=\$(run_timed 3 20 am start -W -a android.intent.action.VIEW -d ${entryArg} -p '${packageName}' 2>&1)
-    entry_status=\$?
-    echo "\$entry_output"
-    if [ "\$entry_status" -ne 0 ] || echo "\$entry_output" | grep -q '^Error'; then
-        echo '无法打开本轮深链入口'; echo 1 > '${runDir}/exit-code'; exit 1;
+    String launchIntent = entryUri
+        ? "-a android.intent.action.VIEW -d ${entryArg}"
+        : '-a android.intent.action.MAIN -c android.intent.category.LAUNCHER'
+    String openApp = """
+    fail_launch() {
+        printf '%s %s\\n' '${marker} APP_BLOCKED' "\$1"
+        echo 1 > '${runDir}/exit-code'
+        exit 1
+    }
+    foreground_activity() {
+        focused=\$(run_timed 1 3 dumpsys window windows 2>/dev/null | grep -m 1 'mCurrentFocus=Window')
+        if [ -n "\$focused" ]; then
+            printf '%s\\n' "\$focused"
+        else
+            run_timed 1 3 dumpsys activity activities 2>/dev/null | grep -E -m 1 '(topResumedActivity|mResumedActivity)[=:][[:space:]]*ActivityRecord'
+        fi
+    }
+    launch_output=\$(run_timed 3 20 am start -W ${launchIntent} -p '${packageName}' 2>&1)
+    launch_status=\$?
+    printf '%s\\n' "\$launch_output"
+    if [ "\$launch_status" -ne 0 ] || printf '%s\\n' "\$launch_output" | grep -Eq '^(Error|Exception|Status: timeout)'; then
+        fail_launch '无法打开目标 App ${packageName}，请检查启动入口和上面的 am start 输出。'
     fi
-""" : ''
+
+    attempt=0
+    while :; do
+        focus=\$(foreground_activity)
+        case "\$focus" in
+            *' ${packageName}/'*)
+                printf '%s %s\\n' '${marker} APP_READY' "\$focus"
+                break
+                ;;
+        esac
+        attempt=\$((attempt + 1))
+        if [ "\$attempt" -ge 10 ]; then
+            fail_launch "目标 App ${packageName} 未进入前台。请检查设备是否锁屏、App 是否启动失败或弹出系统提示。当前前台：\${focus:-未识别}"
+        fi
+        sleep 1
+    done
+"""
     // Driver 会话关闭后，OPPO Android 10 上仍可能留有持有 UiAutomation 的 instrumentation 进程。
     String releaseUia = processHelpers + '''
 am force-stop io.appium.uiautomator2.server && am force-stop io.appium.uiautomator2.server.test || exit 1
@@ -655,7 +791,7 @@ write_fastbot_log() {
     fi
 }
 (
-    ${openEntry}
+    ${openApp}
     export CLASSPATH='${jars.join(':')}'
     run_timed 15 ${(minutes + 10L) * 60L} app_process ${vmFlags} /system/bin com.android.commands.monkey.Monkey \\
         -p '${packageName}' --agent reuseq -s ${seed} --running-minutes ${minutes} --throttle ${throttleMs} \\
@@ -714,7 +850,12 @@ ${performanceSnapshots ? "snapshot > '${runDir}/performance-after.txt' 2>&1 && e
         }
         log.sendStepLog(StepType.INFO, 'Sonic UIAutomator2 进程已退出', serial)
         fastbotInvoked = true
-        device.executeShellCommand(command, receiver, 12L, TimeUnit.MINUTES)
+        if (androidApi.isInteger() && androidApi.toInteger() >= 29) {
+            runFastbotWithReconnect(device, log, command, runDir, marker, minutes, receiver,
+                { device = it }, { workerFinished })
+        } else {
+            device.executeShellCommand(command, receiver, 12L, TimeUnit.MINUTES)
+        }
     } catch (Exception e) {
         runErrors << "执行中断 ${e.class.simpleName}: ${e.message}"
     } finally {
@@ -766,12 +907,14 @@ ${performanceSnapshots ? "snapshot > '${runDir}/performance-after.txt' 2>&1 && e
     if (incompatibleRotationApi) {
         runErrors << '设备上的 monkeyq.jar 仍在调用旧版旋转接口。请更新 Agent 上的 monkeyq.jar 并重新运行 fastbot-init.groovy。'
     }
-    if (fastbotInvoked && (exitCode == null || exitCode != 0)) {
+    if (launchFailure) {
+        runErrors << launchFailure
+    } else if (fastbotInvoked && (exitCode == null || exitCode != 0)) {
         runErrors << (exitCode == null
             ? 'ADB 日志流提前结束，未收到 Fastbot 退出码。设备上的 Fastbot 可能继续运行，完跑后会写出 Activity 统计文件。'
             : "Fastbot 退出码=${exitCode}")
     }
-    if (fastbotInvoked && ((eventCount != null ? eventCount : (lastEventId ?: 0)) < 1 || coverage == null)) {
+    if (fastbotInvoked && !launchFailure && ((eventCount != null ? eventCount : (lastEventId ?: 0)) < 1 || coverage == null)) {
         runErrors << '缺少有效事件数或 Activity 覆盖率，请检查 Fastbot 原始日志'
     }
     if (fastbotInvoked && !logcatOk) {
