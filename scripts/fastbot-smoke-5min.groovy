@@ -269,13 +269,7 @@ Map runFastbotRound(Map settings, String profile, int minutes, long seed) {
     // URI 作为一个独立的 shell 参数传递。
     String entryArg = "'" + entryUri.replace("'", "'\\''") + "'"
     String entryFlags = entryUri ? "--intentaction android.intent.action.VIEW --intentdata ${entryArg}" : ''
-    String checkEntry = entryUri ? """
-entry=\$(cmd package resolve-activity --brief -a android.intent.action.VIEW -d ${entryArg} | tail -n 1)
-case "\$entry" in
-    '${packageName}'/*) echo 'ENTRY' "\$entry" ;;
-    *) echo '深链没有默认解析到目标包 ${packageName}，请检查测试包的深链配置'; exit 1 ;;
-esac
-""" : ''
+    String launchIntent = entryUri ? "-a android.intent.action.VIEW -d ${entryArg}" : ''
     int throttleMs = settings.throttleOverrideMs != null ? settings.throttleOverrideMs : (profile == 'stress' ? 350 : 600)
     def device = androidStepHandler.iDevice
     def log = androidStepHandler.log
@@ -288,6 +282,73 @@ esac
     String runId = UUID.randomUUID().toString()
     String runDir = "/sdcard/sonic-fastbot/${packageName}/${runId}"
     String marker = 'SONIC_FASTBOT_' + runId.replace('-', '_')
+    // 独立的 Sonic 自定义脚本，在每次启动时从设备解析当前启用的组件。
+    String launchHelpers = """
+resolve_entry() {
+    resolved=\$(timeout -k 1 3 cmd package resolve-activity --components "\$@" -p '${packageName}' 2>/dev/null | tail -n 1)
+    case "\$resolved" in
+        '${packageName}'/?*) printf '%s\\n' "\$resolved" ;;
+        ''|'No activity found') ;;
+        *)
+            # 同优先级入口可能返回 Android 的选择器。按系统查询顺序选择目标包的候选组件。
+            timeout -k 1 3 cmd package query-activities --components "\$@" -p '${packageName}' 2>/dev/null |
+                while IFS= read -r candidate; do
+                    case "\$candidate" in
+                        '${packageName}'/?*) printf '%s\\n' "\$candidate"; break ;;
+                    esac
+                done
+            ;;
+    esac
+}
+start_target() {
+    launch_limit=\$1
+    restart_app=\$2
+    shift 2
+    if [ "\$#" -eq 0 ]; then
+        entry_kind=Launcher
+        set -- -a android.intent.action.MAIN -c android.intent.category.LAUNCHER
+    else
+        entry_kind=深链
+    fi
+
+    if command -v cmd >/dev/null 2>&1 && timeout -k 1 3 cmd package help >/dev/null 2>&1; then
+        if [ "\$entry_kind" = Launcher ]; then
+            component=\$(resolve_entry "\$@")
+            if [ -z "\$component" ]; then
+                set -- -a android.intent.action.MAIN -c android.intent.category.MONKEY
+                component=\$(resolve_entry "\$@")
+            fi
+        else
+            # MATCH_DEFAULT_ONLY 与隐式 ACTION_VIEW 启动的匹配规则一致。
+            component=\$(resolve_entry --query-flags 65536 "\$@")
+        fi
+        if [ -z "\$component" ]; then
+            printf 'Error: 目标包 ${packageName} 没有可解析的%s入口。\\n' "\$entry_kind"
+            return 1
+        fi
+        printf '%s %s\\n' '${marker} APP_ENTRY' "\$component"
+        set -- "\$@" -n "\$component"
+    else
+        printf '%s %s\\n' '${marker} APP_ENTRY' '${packageName}（设备无组件查询命令，按包名启动）'
+        set -- "\$@" -p '${packageName}'
+    fi
+    if [ "\$restart_app" -eq 1 ]; then
+        set -- -S "\$@"
+    fi
+
+    launch_output=\$(timeout -k 3 \$launch_limit am start "\$@" 2>&1)
+    launch_status=\$?
+    printf '%s\\n' "\$launch_output"
+    if [ "\$launch_status" -ne 0 ]; then
+        return "\$launch_status"
+    fi
+    ! printf '%s\\n' "\$launch_output" | grep -Eq '^[[:space:]]*(Error|Exception|Status: timeout)'
+}
+focused_window() {
+    timeout -k 1 3 dumpsys window displays 2>/dev/null | grep -m 1 'mCurrentFocus=Window' ||
+        timeout -k 1 3 dumpsys window windows 2>/dev/null | grep -m 1 'mCurrentFocus=Window'
+}
+"""
     StringBuilder preflight = new StringBuilder()
     String check = """
 pm path '${packageName}' | grep -q '^package:' || { echo '未安装目标包 ${packageName}'; exit 1; }
@@ -300,7 +361,6 @@ if pidof com.android.commands.monkey >/dev/null; then
     exit 1
 fi
 ${requireXPathActions ? "test -s /sdcard/max.xpath.actions || { echo '缺少 /sdcard/max.xpath.actions'; exit 1; }" : ''}
-${checkEntry}
 mkdir -p '/sdcard/sonic-fastbot/${packageName}' && mkdir '${runDir}' || exit 1
 echo "ANDROID_API \$(getprop ro.build.version.sdk)"
 for config in /data/local/tmp/max.config /sdcard/max.config; do
@@ -409,19 +469,14 @@ echo '${marker} READY'
         String component = "${packageName}/${activity}"
         String shortComponent = activity.startsWith(packageName + '.')
             ? "${packageName}/${activity.substring(packageName.length())}" : component
-        String action = restart ? """
-launcher=\$(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p '${packageName}' | tail -n 1)
-case "\$launcher" in
-    '${packageName}'/*) am start -S -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "\$launcher" ;;
-    *) exit 1 ;;
-esac
-""" : 'input keyevent KEYCODE_BACK'
+        String action = restart ? "start_target 3 1 ${launchIntent}" : 'input keyevent KEYCODE_BACK'
         // 再核对当前焦点与 Fastbot 进程，避免把返回键发给系统或其他 App。
         String request = """
 pidof com.android.commands.monkey >/dev/null || exit 1
-focus=\$(dumpsys -t 3 window windows | grep -m 1 'mCurrentFocus=')
+${launchHelpers}
+focus=\$(focused_window)
 case "\$focus" in
-    *' ${component}}'*|*' ${shortComponent}}'*) ;;
+    *' ${component}}'*|*' ${shortComponent}}'*|*' ${component} '*|*' ${shortComponent} '*) ;;
     *) exit 1 ;;
 esac
 ${action}
@@ -429,7 +484,7 @@ status=\$?
 [ "\$status" -eq 0 ] && echo '${marker} PAGE_RECOVERED'
 """
         List<String> result = []
-        device.executeShellCommand(request, new FastbotLineReceiver({ result << it }), 8L, TimeUnit.SECONDS)
+        device.executeShellCommand(request, new FastbotLineReceiver({ result << it }), 25L, TimeUnit.SECONDS)
         if (!result.contains(marker + ' PAGE_RECOVERED')) {
             return false
         }
@@ -447,6 +502,9 @@ status=\$?
             exitCode = message.substring((marker + ' EXIT ').length()).toInteger()
         } else if (message == marker + ' WORKER_FINISHED') {
             workerFinished = true
+        } else if (message.startsWith(marker + ' APP_ENTRY ')) {
+            log.sendStepLog(StepType.INFO, 'Fastbot 启动入口',
+                message.substring((marker + ' APP_ENTRY ').length()))
         } else if (message.startsWith(marker + ' APP_READY ')) {
             log.sendStepLog(StepType.INFO, 'Fastbot 目标 App 已进入前台',
                 message.substring((marker + ' APP_READY ').length()))
@@ -562,33 +620,26 @@ status=\$?
     })
 
     String runFlags = [entryFlags, bugreport ? '--bugreport' : ''].findAll { it }.join(' ')
-    String launchIntent = entryUri
-        ? "-a android.intent.action.VIEW -d ${entryArg}"
-        : '-a android.intent.action.MAIN -c android.intent.category.LAUNCHER'
     String openApp = """
+    ${launchHelpers}
     fail_launch() {
         printf '%s %s\\n' '${marker} APP_BLOCKED' "\$1"
         echo 1 > '${runDir}/exit-code'
         exit 1
     }
-    foreground_activity() {
-        focused=\$(timeout -k 1 3 dumpsys window windows 2>/dev/null | grep -m 1 'mCurrentFocus=Window')
-        if [ -n "\$focused" ]; then
-            printf '%s\\n' "\$focused"
-        else
-            timeout -k 1 3 dumpsys activity activities 2>/dev/null | grep -E -m 1 '(topResumedActivity|mResumedActivity)[=:][[:space:]]*ActivityRecord'
-        fi
-    }
-    launch_output=\$(timeout -k 3 20 am start -W ${launchIntent} -p '${packageName}' 2>&1)
+    launch_output=\$(start_target 20 0 ${launchIntent})
     launch_status=\$?
     printf '%s\\n' "\$launch_output"
-    if [ "\$launch_status" -ne 0 ] || printf '%s\\n' "\$launch_output" | grep -Eq '^(Error|Exception|Status: timeout)'; then
-        fail_launch '无法打开目标 App ${packageName}，请检查启动入口和上面的 am start 输出。'
+    if [ "\$launch_status" -ne 0 ]; then
+        fail_launch "无法打开目标 App ${packageName}（退出码 \$launch_status）：\$(printf '%s\\n' "\$launch_output" | tail -n 1)"
     fi
 
     attempt=0
     while :; do
-        focus=\$(foreground_activity)
+        focus=\$(focused_window)
+        if [ -z "\$focus" ]; then
+            focus=\$(timeout -k 1 3 dumpsys activity activities 2>/dev/null | grep -E -m 1 '(topResumedActivity|mResumedActivity)[=:][[:space:]]*ActivityRecord')
+        fi
         case "\$focus" in
             *' ${packageName}/'*)
                 printf '%s %s\\n' '${marker} APP_READY' "\$focus"
@@ -737,9 +788,6 @@ ${performanceSnapshots ? "snapshot > '${runDir}/performance-after.txt' 2>&1 && e
         "复用模型文件=${preflightLines.contains('MODEL_PRESENT') ? '存在' : '未检出'}, " +
         "APK 字符串文件=${preflightLines.contains('STRINGS_PRESENT') ? '存在' : '未检出'}, 产物=${runDir}")
     log.sendStepLog(StepType.INFO, 'Fastbot 运行参数', vmFlags)
-    if (entryUri) {
-        log.sendStepLog(StepType.INFO, 'Fastbot 指定入口', "模式=${profile}, ${preflightLines.find { it.startsWith('ENTRY ') }}")
-    }
     List<String> runErrors = []
     boolean fastbotInvoked = false
     startedAt = System.nanoTime()
