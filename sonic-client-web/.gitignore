@@ -6,3 +6,5 @@ dist-ssr
 .idea
 .vscode
 *.iml
+# 生产构建需要带入门户地址（固定内网部署地址），.local 规则下单独放行
+!.env.production.local
