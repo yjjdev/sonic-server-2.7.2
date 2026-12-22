@@ -346,6 +346,7 @@ const layout = {
   myInfo: 'My Information',
   changePassword: 'Change Password',
   signOut: 'Sign Out',
+  returnPortal: 'Back to Portal',
   aboutSonic: 'About Sonic',
   backHome: 'Home',
   welcomeSpeech:

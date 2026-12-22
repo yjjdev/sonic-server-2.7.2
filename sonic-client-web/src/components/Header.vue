@@ -19,6 +19,7 @@ import ProjectUpdate from './ProjectUpdate.vue';
 import logo from '../assets/logo.png';
 import axios from '../http/axios';
 import { displayUserName } from '../http/displayUserName';
+import { goToPortal, logoutPortal } from '../utils/portal';
 
 const { toClipboard } = useClipboard();
 
@@ -129,7 +130,8 @@ const pushIndex = (path) => {
 };
 const logout = () => {
   store.commit('clearAuth');
-  router.replace({ path: '/Login' });
+  // 统一退出规范：走门户全局登出，清飞书会话后回门户未登录页
+  logoutPortal();
 };
 const goToUrl = (url) => {
   window.open(url, '_blank');
@@ -321,6 +323,9 @@ const changeLocaleHandler = function (val) {
                 REST API
               </el-menu-item>
             </el-sub-menu>
+            <el-menu-item index="1-5" @click="goToPortal">{{
+              $t('layout.returnPortal')
+            }}</el-menu-item>
             <el-menu-item index="1-3" @click="logout">{{
               $t('layout.signOut')
             }}</el-menu-item>

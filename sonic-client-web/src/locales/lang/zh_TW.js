@@ -288,6 +288,7 @@ const layout = {
   myInfo: '我的資訊',
   changePassword: '修改密碼',
   signOut: '登出',
+  returnPortal: '返回入口網站',
   aboutSonic: '關於Sonic',
   backHome: '回到首頁',
   welcomeSpeech: '歡迎來到Sonic雲真機測試平台，請選擇項目進入',

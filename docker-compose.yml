@@ -89,6 +89,7 @@ services:
       - LDAP_PASSWORD
       - LDAP_URL
       - LDAP_OBJECT_CLASS
+      - QP_SSO_SECRET=${QP_SSO_SECRET:-}
     networks:
       - sonic-network
     volumes:

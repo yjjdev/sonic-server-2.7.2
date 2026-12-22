@@ -14,3 +14,5 @@
 /packageFiles/
 /sonic-server-controller/logs/
 /.env.feishu
+/sonic-server-gateway/logs/
+/sonic-server-folder/logs/
