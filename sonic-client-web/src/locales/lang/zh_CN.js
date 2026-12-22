@@ -343,6 +343,7 @@ const layout = {
   myInfo: '我的信息',
   changePassword: '修改密码',
   signOut: '注销',
+  returnPortal: '返回门户',
   aboutSonic: '关于Sonic',
   backHome: '回到首页',
   welcomeSpeech: '欢迎来到Sonic云真机测试平台，请选择项目进入',

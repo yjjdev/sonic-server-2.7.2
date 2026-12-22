@@ -8,6 +8,12 @@ const getRoutes = () => [
     meta: { title: $tc('routes.login') },
   },
   {
+    // 门户 SSO 免登回调：/sso/callback#ticket=...，由 SsoCallback 兑换本地 token
+    path: '/sso/callback',
+    component: () => import('../views/SsoCallback.vue'),
+    meta: { title: '免登进入' },
+  },
+  {
     path: '/',
     redirect: '/Index',
   },

@@ -289,6 +289,7 @@ const layout = {
   myInfo: '個人情報',
   changePassword: 'パスワード変更',
   signOut: 'サインアウト',
+  returnPortal: 'ポータルに戻る',
   aboutSonic: 'Sonicについて',
   backHome: 'ホームページに戻る',
   welcomeSpeech:

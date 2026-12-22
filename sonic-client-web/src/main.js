@@ -75,7 +75,11 @@ initApp().then(() => {
         }
       });
     }
-    if (store.state.token.length === 0 && to.path !== '/Login') {
+    if (
+      store.state.token.length === 0 &&
+      to.path !== '/Login' &&
+      to.path !== '/sso/callback'
+    ) {
       next({
         path: '/Login',
         query: { redirect: to.fullPath },

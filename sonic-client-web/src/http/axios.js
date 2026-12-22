@@ -20,6 +20,7 @@ import qs from 'qs';
 import { ElMessage } from 'element-plus';
 import { i18n, $tc } from '@/locales/setupI18n';
 import { router } from '../router/index.js';
+import { goToPortal } from '../utils/portal';
 
 let baseURL = '';
 if (process.env.NODE_ENV === 'development') {
@@ -59,15 +60,14 @@ $http.interceptors.response.use(
       case 2000:
         break;
       case 1001:
-        if (router.currentRoute.value.path !== '/Login') {
-          router
-            .replace({
-              path: '/Login',
-              query: { redirect: router.currentRoute.value.path },
-            })
-            .catch((err) => {});
-        }
         localStorage.removeItem('SonicToken');
+        if (
+          router.currentRoute.value.path !== '/Login' &&
+          router.currentRoute.value.path !== '/sso/callback'
+        ) {
+          // 与门户统一：会话失效回门户重新免登，不再停留在平台内置登录页
+          goToPortal();
+        }
         break;
       case 1003:
         ElMessage.error({
