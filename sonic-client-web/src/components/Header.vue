@@ -8,6 +8,7 @@ import {
   Cellphone,
   HomeFilled,
   Setting,
+  Back,
 } from '@element-plus/icons';
 import { ElMessage } from 'element-plus';
 import { localeList } from '@/config/locale';
@@ -234,6 +235,15 @@ const changeLocaleHandler = function (val) {
           class="el-menu-horizontal-demo font"
           :default-active="route.path"
         >
+          <el-menu-item index="return-portal" @click="goToPortal">
+            <el-icon
+              :size="18"
+              style="vertical-align: middle; margin-right: 5px"
+            >
+              <Back />
+            </el-icon>
+            {{ $t('layout.returnPortal') }}
+          </el-menu-item>
           <el-menu-item
             index="/Index/Devices"
             @click="pushIndex('/Index/Devices')"
@@ -323,9 +333,6 @@ const changeLocaleHandler = function (val) {
                 REST API
               </el-menu-item>
             </el-sub-menu>
-            <el-menu-item index="1-5" @click="goToPortal">{{
-              $t('layout.returnPortal')
-            }}</el-menu-item>
             <el-menu-item index="1-3" @click="logout">{{
               $t('layout.signOut')
             }}</el-menu-item>
